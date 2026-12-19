@@ -1,6 +1,7 @@
 import json
 import logging
 
+from django.conf import settings
 from django.http import StreamingHttpResponse
 
 from rest_framework import generics, status
@@ -14,6 +15,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.throttling import UserRateThrottle
 from .rag_utils import get_chroma_collection, delete_document_chunks
 from .tasks import enqueue_processing
+from .hybrid import rerank
 from .llm_service import LLMService, LLMUnavailableError
 
 logger = logging.getLogger(__name__)
@@ -79,18 +81,30 @@ NOT_FOUND_ANSWER = '目前找不到相關的文件內容，請確認是否已上
 LLM_UNAVAILABLE_BODY = {'code': 'llm_unavailable', 'detail': 'AI 服務暫時無法使用，請稍後再試。'}
 
 
+TOP_K = 3                 # 交給 AI 的段落數
+HYBRID_CANDIDATES = 12    # 混合檢索時，向量先找幾段候選
+
+
 def retrieve(question, user_id, llm):
-    """向量化問題 → 在 Chroma 裡只查這位使用者的段落 → 回傳 (prompt, sources)；查不到時回傳 (None, [])。"""
+    """向量化問題 → 在 Chroma 裡只查這位使用者的段落 → 回傳 (prompt, sources)；查不到時回傳 (None, [])。
+
+    settings.RETRIEVAL_MODE='hybrid' 時，先多找一些候選段落，再用關鍵字重新排序（見 hybrid.py）。
+    """
+    hybrid = settings.RETRIEVAL_MODE == 'hybrid'
     query_embedding = llm.embed(question)
     results = get_chroma_collection().query(
         query_embeddings=[query_embedding],
-        n_results=3,
+        n_results=HYBRID_CANDIDATES if hybrid else TOP_K,
         where={'user_id': user_id}
     )
     retrieved_chunks = results['documents'][0]
     metadatas = results['metadatas'][0]
     if not retrieved_chunks:
         return None, []
+    if hybrid:
+        order = rerank(question, retrieved_chunks, TOP_K)
+        retrieved_chunks = [retrieved_chunks[i] for i in order]
+        metadatas = [metadatas[i] for i in order]
 
     context = '\n\n'.join(retrieved_chunks)
     prompt = f"""你是一個嚴謹的文件問答助理。請「只根據」以下提供的文件內容回答問題，絕對不要加入文件內容沒有提到的資訊，也不要根據你自己的知識、常識或推測做任何補充或延伸建議。

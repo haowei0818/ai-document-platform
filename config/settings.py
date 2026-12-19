@@ -183,6 +183,9 @@ MEDIA_ROOT = Path(os.environ.get('MEDIA_ROOT', BASE_DIR / 'media'))
 #           'fake'  （展示模式：不需要 API key、不打網路，用固定規則產生向量與回答）
 LLM_BACKEND = os.environ.get('LLM_BACKEND', 'gemini').strip().lower()
 
+# 檢索方式：'vector'（只用向量）或 'hybrid'（向量找候選 + 關鍵字重新排序），比較結果見 docs/rag-evaluation.md
+RETRIEVAL_MODE = os.environ.get('RETRIEVAL_MODE', 'vector').strip().lower()
+
 # Chroma server（Docker 用）：有設定 CHROMA_HOST 就連到 server，沒有就用上面的本機資料夾
 CHROMA_HOST = os.environ.get('CHROMA_HOST', '')
 CHROMA_PORT = int(os.environ.get('CHROMA_PORT', '8000'))

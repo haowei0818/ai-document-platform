@@ -15,7 +15,11 @@
 - 使用者註冊 / 登入（JWT 認證，套用密碼強度檢查，access token 過期時自動續期）
 - 文件上傳、列表（新到舊、分頁）、刪除（支援 `.txt`、`.pdf`、`.docx`，副檔名不分大小寫，單檔上限 10 MB；其他格式或太大的檔案上傳當下就回 `400`）
 - **背景處理**：上傳只負責收件（`status=pending`），由背景 worker 切段、向量化，網頁每 2 秒自動更新狀態
-- **提問頻率限制**：每位使用者每分鐘 20 次（可調），超過回 `429`，保護 Gemini 免費額度
+- **提問頻率限制**：每位使用者每分鐘 20 次（可調），超過回 `429`，保護 Gemini 免費額度；登入每個 IP 每分鐘 10 次，防止暴力猜密碼
+- **串流回答**：回答產生一段就送一段（SSE），網頁邊收邊顯示，不用等整段寫完
+- **背景工作自動重試**：AI 服務暫時不能用時，隔 30、120 秒自動再試，最多 3 次，不用使用者手動按重新處理
+- **混合檢索（選用）**：`RETRIEVAL_MODE=hybrid` 時，向量搜尋再加關鍵字排名，用 RRF 合併；用題庫量過不比純向量差
+- **健康檢查**：`/healthz` 確認服務與資料庫正常，Docker 用它判斷容器是否健康
 - **API 文件**：`/api/docs/` 的 Swagger 頁面可以直接試打每支 API
 - **RAG 品質評估**：用 20 題的題庫量測檢索命中率與 MRR，比較不同切段大小（見 [docs/rag-evaluation.md](docs/rag-evaluation.md)）
 - 文件處理狀態（`pending` / `ready` / `failed`），處理失敗的文件可以一鍵重新處理
@@ -40,14 +44,53 @@
 - **操作介面**：Django template + 原生 JavaScript / CSS（不需要 Node 或打包工具）
 - **測試**：Django `SimpleTestCase` / DRF `APITestCase`，以假的 LLM 與記憶體模式的 Chroma 執行，不打網路、不需要 API key；介面另有 Playwright 瀏覽器驗收腳本
 - **程式碼檢查**：`ruff`
-- **CI**：GitHub Actions，每次 push / PR 自動跑 ruff、API 規格檢查和全部測試（SQLite、PostgreSQL 各一次）
+- **CI**：GitHub Actions，每次 push / PR 自動跑 ruff、API 規格檢查和全部測試（SQLite、PostgreSQL 各一次），並檢查測試覆蓋率不低於 90%
 
 ## 系統架構：RAG 如何運作
 
 1. **上傳**：使用者上傳文件，系統依副檔名讀取純文字內容
 2. **切段（Chunking）**：長文件切成多個重疊段落，避免語意在切點斷裂
 3. **向量化（Embedding）**：每個段落轉換成向量，連同 `user_id`／`document_id` 等中繼資料存入 Chroma
-4. **問答（Retrieval + Generation）**：使用者提問時，問題同樣向量化後，在 Chroma 中依 `user_id` 篩選並檢索最相關的段落，將檢索結果連同問題組成 prompt 交給 Gemini 生成答案
+4. **問答（Retrieval + Generation）**：使用者提問時，問題同樣向量化後，在 Chroma 中依 `user_id` 篩選並檢索最相關的段落（`hybrid` 模式會先拿 12 個候選再用關鍵字重新排名），將檢索結果連同問題組成 prompt 交給 Gemini 生成答案；串流版本一邊生成一邊送回
+
+### 整體架構圖
+
+```mermaid
+flowchart LR
+    Browser["瀏覽器<br/>frontend/（原生 JS）"] -->|JWT + REST / SSE| Web
+    subgraph Docker["docker compose"]
+        Web["web<br/>Django + gunicorn"]
+        Worker["worker<br/>db_worker"]
+        DB[("PostgreSQL<br/>使用者、文件、工作佇列、快取")]
+        Chroma[("Chroma server<br/>段落向量")]
+    end
+    Web -->|排進佇列| DB
+    Worker -->|取出工作| DB
+    Web -->|檢索| Chroma
+    Worker -->|寫入段落| Chroma
+    Web -->|LLM Service| Gemini["Gemini API<br/>（或展示模式 fake）"]
+    Worker -->|LLM Service| Gemini
+```
+
+### 一次提問的流程
+
+```mermaid
+sequenceDiagram
+    participant U as 瀏覽器
+    participant V as ask/stream/
+    participant L as LLM Service
+    participant C as Chroma
+    U->>V: POST 問題（JWT）
+    V->>L: embed(問題)
+    V->>C: 只查自己的段落（user_id）
+    C-->>V: 前 3 個段落（hybrid：12 個候選 → 重新排名）
+    V->>L: generate_stream(prompt)
+    V-->>U: event: sources
+    loop 每一段文字
+        V-->>U: event: delta
+    end
+    V-->>U: event: done
+```
 
 ### 分層設計
 
@@ -77,6 +120,7 @@ views.py（API：收件、查詢、提問）
 ```
 
 - 背景工作由 `TASKS_BACKEND` 決定：`immediate`（預設，在同一個請求裡處理完，回應就是 `ready` / `failed`，本機開發和測試用）或 `database`（存進資料庫，由 `python manage.py db_worker` 處理，Docker 用）
+- `database` 模式下，處理時遇到「AI 服務暫時不能用」，文件會維持 `pending`，工作隔 30 秒、120 秒自動再排一次；第 3 次還是失敗才變 `failed`。其他錯誤（例如檔案讀不出來）直接 `failed`，不浪費重試
 
 - 向量資料庫裡只會有 `ready` 文件的段落，所以問答不需要另外判斷狀態
 - 「先清除舊段落再重建」讓重新處理具有冪等性：同一份文件處理幾次，段落數量都一樣
@@ -133,11 +177,28 @@ INFO:documents.llm_service:llm_call operation=generate model=gemini-3.6-flash du
 | DELETE | `/api/documents/<id>/` | 刪除自己的文件（同步清除向量） | 是 |
 | POST | `/api/documents/<id>/reprocess/` | 重新處理自己的文件 | 是 |
 | POST | `/api/documents/ask/` | 針對自己的文件提問（每分鐘 20 次，超過回 `429`） | 是 |
+| POST | `/api/documents/ask/stream/` | 同上，但用 SSE 串流回傳（和 `ask/` 共用次數限制） | 是 |
+| GET | `/healthz` | 健康檢查：資料庫連得上回 `200`，連不上回 `503` | 否 |
 
 上傳、列表、重新處理的回應都會包含文件的 `status`。操作別人的文件一律回 `404`，不透露文件是否存在。
 網頁操作介面在 `/`，可互動的 API 文件在 `/api/docs/`（OpenAPI 規格檔在 `/api/schema/`）。
 
 列表的回應格式：`{"count": 25, "next": "...?page=2", "previous": null, "results": [...]}`。
+
+串流提問的回應是 `text/event-stream`，依序送出這些事件：
+
+```
+event: sources
+data: {"sources": [{"document_id": 9, "title": "公司資訊"}]}
+
+event: delta
+data: {"text": "公司位於台北市"}
+
+event: done
+data: {}
+```
+
+串流開始前 AI 服務就失敗，直接回 `503`（和 `ask/` 一樣）；串流途中失敗，送出 `event: error`，介面會顯示「回答中斷」。
 
 ## 用 Docker 啟動（一個指令）
 
@@ -209,6 +270,9 @@ python manage.py runserver
 | `CHROMA_HOST` / `CHROMA_PORT` | 空 / `8000` | 有設定 `CHROMA_HOST` 就連到 Chroma server（Docker 用） |
 | `TASKS_BACKEND` | `immediate` | `database` 時由 `python manage.py db_worker` 背景處理 |
 | `ASK_RATE_LIMIT` | `20/min` | 每位使用者的提問頻率上限 |
+| `LOGIN_RATE_LIMIT` | `10/min` | 每個 IP 的登入次數上限 |
+| `DJANGO_CACHE` | 空（記憶體快取） | `database` 時改用資料庫快取，多個 process 共用頻率限制的計數（需要先 `python manage.py createcachetable`，Docker 會自動做） |
+| `RETRIEVAL_MODE` | `vector` | `hybrid` 時加上關鍵字排名（見 [docs/rag-evaluation.md](docs/rag-evaluation.md)） |
 | `MAX_UPLOAD_SIZE_MB` | `10` | 上傳檔案大小上限 |
 | `DJANGO_SECRET_KEY` | 開發用的 key | 正式環境一定要設定 |
 | `DJANGO_DEBUG` | `true` | 設成 `false` 時靜態檔由 whitenoise 提供，需要先 `collectstatic`（Docker 會自動做） |
@@ -310,19 +374,25 @@ curl -X POST http://127.0.0.1:8000/api/documents/ask/ \
 
 **不需要 API key、不打網路**：測試會把 LLM 換成假的實作，Chroma 改用記憶體模式，上傳檔案存到暫存資料夾，跑完不留任何檔案。
 
-目前共 109 個自動化測試，預設執行 107 個，2 個整合測試會顯示為已跳過（`OK (skipped=2)`）。CI 會在 SQLite 和 PostgreSQL 各跑一次：
+目前共 153 個自動化測試，預設執行 151 個，2 個整合測試會顯示為已跳過（`OK (skipped=2)`），測試覆蓋率 99%。CI 會在 SQLite 和 PostgreSQL 各跑一次：
 
 | 模組 | 數量 | 涵蓋內容 |
 |---|---|---|
 | 帳號（`accounts/tests.py`） | 12 | 註冊、登入、取得使用者資訊、密碼強度檢查、token 續期 |
+| 登入次數限制（`accounts/test_login_throttle.py`） | 3 | 超過回 429、每個 IP 分開算、預設值 |
 | 文件（`documents/tests.py`） | 33 | 上傳、列表（新到舊）、刪除、問答、處理狀態、重新處理、503 錯誤處理、不支援的格式回 400、副檔名不分大小寫，以及未登入、跨使用者隔離、不殘留向量、不洩漏內部細節 |
 | LLM Service（`documents/test_llm_service.py`） | 14 | 錯誤分類與重試（暫時性錯誤重試後成功、重試用完、持續性錯誤不重試、429 每日額度、逾時與連線錯誤、沒有 API key），以及呼叫 log（欄位完整、失敗記重試次數、沒有 token 用量、不含 prompt），以及在測試環境以外 INFO log 真的會印出來 |
 | 展示模式（`documents/test_demo_backend.py`） | 7 | 向量固定長度且可重現、相關文字比無關文字更接近、回答引用文件並標示展示模式、照常寫 log、設定錯誤會報錯，以及不 patch 任何東西的上傳 → 問答完整流程 |
+| 自動重試（`documents/test_task_retry.py`） | 5 | AI 暫時不能用時維持 pending 並延後再排、間隔越來越長、最後一次才變 failed、其他錯誤不重試、不能延後執行時直接 failed |
 | 背景處理（`documents/test_background.py`） | 7 | 上傳 / 重新處理只排進佇列並回 `pending`、worker 執行後變 `ready`、排隊期間文件被刪、處理途中文件被刪不留段落、查詢單一文件與跨使用者 404 |
 | API 保護（`documents/test_api_limits.py`） | 8 | 提問頻率限制（超過回 429、每位使用者分開計算、預設值）、檔案大小上限、列表分頁與每頁上限 |
+| 串流回答（`documents/test_streaming.py`） | 14 | 事件順序（sources → delta → done）、沒有文件時的回答、開始前失敗回 503、途中失敗送 error 事件且不洩漏細節、需要登入、空白問題、和 `ask/` 共用次數限制、不會串出別人的文件、`generate_stream` 的重試與錯誤轉換、展示模式也能串流 |
+| 混合檢索（`documents/test_hybrid.py`） | 11 | 關鍵字越多分數越高、少見詞權重較高、關鍵字命中的段落往前排、最多回 top-k 個、預設是 vector、hybrid 會多拿候選但只回 3 個、評估指令同時比較兩種方式 |
+| 檔案解析（`documents/test_extract_text.py`） | 5 | `.txt`、`.pdf`、`.docx` 讀出文字、副檔名大寫、不支援的格式報錯 |
 | Chroma 連線（`documents/test_chroma_client.py`） | 2 | 沒有 `CHROMA_HOST` 用本機資料夾、有就連 Chroma server |
 | RAG 評估（`documents/test_rag_eval.py`） | 6 | 命中排名、必須來自正確文件、答案被切成兩半算沒找到、命中率與 MRR 計算、`evaluate_rag` 指令 |
 | API 文件（`config/test_api_docs.py`） | 4 | 所有公開 API 都在規格裡、提問的請求與 200 / 503 回應、JWT 認證方式、Swagger 頁面不依賴 CDN |
+| 快取與健康檢查（`config/test_cache.py`、`config/test_health.py`） | 6 | 預設記憶體快取、`DJANGO_CACHE=database`、不支援的值報錯；`/healthz` 正常回 200、資料庫壞掉回 503 且不洩漏細節、不需要登入 |
 | 資料庫設定（`config/test_database.py`） | 8 | `DATABASE_URL` 沒設定時用 SQLite、解析 PostgreSQL 網址（含預設埠號、密碼特殊字元）、SQLite 絕對與相對路徑、不支援的資料庫會報錯 |
 | 操作介面（`frontend/tests.py`） | 6 | 首頁不需登入、載入 JS/CSS、API 位置、靜態檔存在、展示模式標籤顯示與隱藏 |
 | 整合測試（`documents/test_integration.py`） | 2 | 預設跳過；真的呼叫 Gemini，確認 `embed` 回傳 3072 維向量、`generate` 回傳文字且有 token 用量 |
@@ -332,6 +402,7 @@ curl -X POST http://127.0.0.1:8000/api/documents/ask/ \
 ```bash
 ruff check .
 python manage.py spectacular --validate --fail-on-warn --file /tmp/schema.yml
+coverage run manage.py test && coverage report   # 低於 90% 會失敗
 ```
 
 在本機用 PostgreSQL 跑測試（需要一個可以建立資料庫的帳號）：
@@ -342,7 +413,7 @@ DATABASE_URL=postgres://app:app@localhost:5432/docqa python manage.py test
 
 ### 瀏覽器驗收（選用）
 
-`scripts/ui_smoke_test.py` 用 Playwright 開真的瀏覽器，把介面從註冊到刪除完整操作一遍（25 項檢查，包含 Swagger 頁面），包含弱密碼提示、擋掉不支援的格式、提問與來源、兩段式刪除確認、token 自動續期、手機版，以及沒有 API key 時上傳變「處理失敗」、提問顯示 503 訊息。使用方式寫在腳本開頭。
+`scripts/ui_smoke_test.py` 用 Playwright 開真的瀏覽器，把介面從註冊到刪除完整操作一遍（26 項檢查，包含 Swagger 頁面與串流提問），包含弱密碼提示、擋掉不支援的格式、提問與來源、兩段式刪除確認、token 自動續期、手機版，以及沒有 API key 時上傳變「處理失敗」、提問顯示 503 訊息。使用方式寫在腳本開頭。
 
 開發時採用 TDD（先寫測試、確認紅燈、再實作），一跑就通過的測試會用「暫時改壞程式、確認測試變紅」的方式驗證它真的有效。
 
@@ -360,8 +431,9 @@ RUN_LLM_INTEGRATION=1 python manage.py test documents.test_integration
 
 - AI 回答偶爾會出現「幻覺」（回答中摻入文件未提及的內容），已透過 prompt 設計降低發生機率，但無法完全避免，這是目前 LLM 應用的普遍限制
 - `.pdf`/`.docx` 的解析仰賴第三方套件（`pypdf`、`python-docx`），排版複雜的檔案抽取效果可能受影響
-- 背景工作失敗不會自動重試，文件會停在 `failed`，需要使用者按「重新處理」
-- 提問頻率的計數存在各個 process 自己的記憶體（Django 預設 cache），多個 gunicorn process 時是各算各的；要精準限制需要共用的 cache
+- 自動重試只在 `TASKS_BACKEND=database` 生效；`immediate` 模式失敗就是 `failed`，需要使用者按「重新處理」
+- 沒設定 `DJANGO_CACHE=database` 時，頻率限制的計數存在各個 process 自己的記憶體，多個 process 會各算各的（Docker 已預設共用）
+- 混合檢索的效果只在展示模式量過，預設仍是純向量
 - RAG 評估目前只有展示模式的基準線，題庫也偏小；正式的切段大小要用 Gemini 跑過再決定
 - 展示模式的向量只是字詞重疊的統計，不懂語意；回答是直接引用段落，不是 AI 生成，只適合展示流程
 - 網頁把 JWT 存在 `localStorage`，適合作品集與內部工具；若要公開上線，建議改用 HttpOnly cookie

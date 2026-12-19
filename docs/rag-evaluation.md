@@ -24,6 +24,9 @@
 # 展示模式：不花錢，但向量只是字詞重疊的統計，不懂語意
 LLM_BACKEND=fake python manage.py evaluate_rag --chunk-sizes 100,200,300,500 --top-k 1
 
+# 同時比較兩種檢索方式（vector、hybrid）
+LLM_BACKEND=fake python manage.py evaluate_rag --chunk-sizes 100,200,300,500 --top-k 3 --retrieval vector,hybrid
+
 # 真的 Gemini：每個切段大小都要重新向量化，請注意免費額度
 python manage.py evaluate_rag --chunk-sizes 200,500,800 --top-k 3
 ```
@@ -50,6 +53,40 @@ python manage.py evaluate_rag --chunk-sizes 200,500,800 --top-k 3
 | 300 | 30 | 6 | 100.0% | 0.883 |
 | 500 | 50 | 4 | 100.0% | 0.925 |
 
+## 混合檢索（hybrid）比較（2026-12-20）
+
+混合檢索的做法（`documents/hybrid.py`）：先用向量搜尋拿 12 個候選段落，再用「關鍵字重疊」（英文看單字、中文看相鄰兩個字，越少見的詞分數越高）排一次名次，最後用 RRF（Reciprocal Rank Fusion，倒數排名融合：兩份名次各算 1/(60+名次) 再相加）合成一份排名，取前 k 個。比喻：兩位評審各自排名，再把名次合起來看，避免只聽一位評審的偏見。
+
+`--top-k 1`：
+
+| 檢索方式 | 切段大小 | 段落數 | 命中率 | MRR |
+|---|---|---|---|---|
+| vector | 100 | 16 | 75.0% | 0.750 |
+| hybrid | 100 | 16 | 80.0% | 0.800 |
+| vector | 200 | 9 | 80.0% | 0.800 |
+| hybrid | 200 | 9 | 85.0% | 0.850 |
+| vector | 300 | 6 | 80.0% | 0.800 |
+| hybrid | 300 | 6 | 80.0% | 0.800 |
+| vector | 500 | 4 | 85.0% | 0.850 |
+| hybrid | 500 | 4 | 90.0% | 0.900 |
+
+`--top-k 3`：
+
+| 檢索方式 | 切段大小 | 段落數 | 命中率 | MRR |
+|---|---|---|---|---|
+| vector | 100 | 16 | 90.0% | 0.825 |
+| hybrid | 100 | 16 | 90.0% | 0.850 |
+| vector | 200 | 9 | 95.0% | 0.867 |
+| hybrid | 200 | 9 | 95.0% | 0.892 |
+| vector | 300 | 6 | 100.0% | 0.883 |
+| hybrid | 300 | 6 | 100.0% | 0.883 |
+| vector | 500 | 4 | 100.0% | 0.925 |
+| hybrid | 500 | 4 | 100.0% | 0.950 |
+
+結論：在展示模式下，hybrid 每個切段大小都**不比 vector 差**，有 3 個大小第 1 名命中率提升 5 個百分點。
+
+但預設仍是 `RETRIEVAL_MODE=vector`，原因：展示模式的假向量本身就是字詞統計，再疊一層關鍵字排名，等於同一位評審投兩次票，提升可能被高估。要不要把預設改成 hybrid，要等用真的 Gemini 向量量過再決定。想試的話，啟動時加 `RETRIEVAL_MODE=hybrid` 即可。
+
 ## 怎麼解讀
 
 - 切段越小，答案越容易被切成兩半，命中率下降；這在 100 字時最明顯
@@ -58,6 +95,6 @@ python manage.py evaluate_rag --chunk-sizes 200,500,800 --top-k 3
 
 ## 下一步
 
-1. 用 Gemini 跑一次，把結果補在上面
+1. 用 Gemini 跑一次（含 `--retrieval vector,hybrid`），把結果補在上面，並決定 `RETRIEVAL_MODE` 的預設值
 2. 題庫擴充到 50 題以上，加入需要跨段落整合的問題
 3. 根據結果調整 `rag_utils.chunk_text` 的預設值
