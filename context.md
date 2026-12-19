@@ -13,6 +13,7 @@
 | LLM Service | 所有 AI 呼叫（embed / generate）的唯一入口 | `documents.llm_service.LLMService` |
 | LLM 後端（LLM backend） | LLM Service 背後實際接的服務：`gemini`（預設，真的呼叫 Gemini）或 `fake`（展示模式） | `settings.LLM_BACKEND` |
 | 展示模式（demo mode） | `LLM_BACKEND=fake`：不需要 API key、不打網路，用固定規則產生向量與回答，讓人不花錢就能操作整個介面 | `documents.fake_gemini.FakeGeminiClient` |
+| DATABASE_URL | 一個字串描述要連哪個資料庫；沒設定時用 SQLite | `config.database.database_config` |
 | 操作介面（web UI） | Django 直接提供的單頁網頁，呼叫既有 REST API 完成所有操作 | `frontend` app，網址 `/` |
 
 ## 已確定事項（2026-12-19 對焦）
@@ -25,3 +26,10 @@
 6. 註冊套用 Django 的密碼強度檢查（`AUTH_PASSWORD_VALIDATORS`）。
 7. 文件列表依上傳時間新到舊排序。
 8. `SECRET_KEY`、`DEBUG`、`ALLOWED_HOSTS`、`LLM_BACKEND` 改讀環境變數（`.env`），沒設定時沿用原本的開發預設值。
+
+## 已確定事項（2026-12-20 升級：CI + Docker）
+
+9. CI 用 GitHub Actions，測試在 SQLite 和 PostgreSQL 各跑一次；預設測試不需要任何 secret。
+10. 資料庫用 `DATABASE_URL` 切換，不加 `dj-database-url` 套件，自己寫一個小函式並寫測試。
+11. Docker 只開 1 個 gunicorn worker（多執行緒），因為 Chroma 本機資料庫不適合多個 process 同時寫入。
+12. docker compose 預設是展示模式，clone 下來不需要任何設定就能啟動。

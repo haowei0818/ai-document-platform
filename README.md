@@ -1,8 +1,10 @@
 # AI 文件管理平台
 
+[![CI](https://github.com/haowei0818/ai-document-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/haowei0818/ai-document-platform/actions/workflows/ci.yml)
+
 一個結合 Django REST API 與 AI 檢索增強生成（RAG）的文件管理系統，讓使用者上傳文件後，能用自然語言直接向 AI 提問，取得根據自己文件內容生成的答案，而不只是關鍵字搜尋。
 
-附一個網頁操作介面，**不需要 API key 也能用展示模式直接操作**（見[三步驟試用](#三步驟試用不需要-api-key)）。
+附一個網頁操作介面，**不需要 API key 也能用展示模式直接操作**：`docker compose up --build` 一個指令就能啟動（見[用 Docker 啟動](#用-docker-啟動一個指令)）。
 
 ![操作介面：左邊管理文件，右邊提問並顯示來源](docs/screenshots/workspace.png)
 
@@ -27,10 +29,13 @@
 - **AI 生成模型**：Google Gemini API（`gemini-3.6-flash`）
 - **向量化模型**：Gemini Embedding（`gemini-embedding-001`）
 - **向量資料庫**：Chroma（`chromadb`，本機持久化模式）
+- **關聯式資料庫**：PostgreSQL（Docker）／ SQLite（本機開發，預設），用 `DATABASE_URL` 切換
+- **部署形式**：Docker + docker compose、gunicorn、whitenoise（提供靜態檔）
 - **文件解析**：`pypdf`（PDF）、`python-docx`（Word）
 - **操作介面**：Django template + 原生 JavaScript / CSS（不需要 Node 或打包工具）
 - **測試**：Django `SimpleTestCase` / DRF `APITestCase`，以假的 LLM 與記憶體模式的 Chroma 執行，不打網路、不需要 API key；介面另有 Playwright 瀏覽器驗收腳本
 - **程式碼檢查**：`ruff`
+- **CI**：GitHub Actions，每次 push / PR 自動跑 ruff 和全部測試（SQLite、PostgreSQL 各一次）
 
 ## 系統架構：RAG 如何運作
 
@@ -121,7 +126,22 @@ INFO:documents.llm_service:llm_call operation=generate model=gemini-3.6-flash du
 上傳、列表、重新處理的回應都會包含文件的 `status`。操作別人的文件一律回 `404`，不透露文件是否存在。
 網頁操作介面在 `/`。
 
-## 三步驟試用（不需要 API key）
+## 用 Docker 啟動（一個指令）
+
+```bash
+docker compose up --build
+```
+
+打開 <http://localhost:8000/>。會啟動兩個容器：
+
+| 容器 | 內容 |
+|---|---|
+| `db` | PostgreSQL 16，資料存在 `postgres_data` volume |
+| `web` | Django + gunicorn，啟動時自動套用資料庫遷移；上傳的檔案和向量資料庫存在 `app_data` volume |
+
+預設是展示模式。要接真的 Gemini，在專案根目錄的 `.env` 加上 `LLM_BACKEND=gemini` 和 `GEMINI_API_KEY=你的Key`，再重新 `docker compose up`。`docker compose down` 不會刪資料；加上 `-v` 才會連 volume 一起刪掉。
+
+## 三步驟試用（不需要 API key、不需要 Docker）
 
 ```bash
 pip install -r requirements.txt
@@ -166,10 +186,12 @@ python manage.py runserver
 | 變數 | 預設 | 說明 |
 |---|---|---|
 | `GEMINI_API_KEY` | 無 | Gemini API key；`LLM_BACKEND=gemini` 時需要 |
+| `DATABASE_URL` | 空（用 `db.sqlite3`） | 例如 `postgres://app:密碼@localhost:5432/docqa` |
+| `MEDIA_ROOT` | `media/` | 上傳檔案的存放位置 |
 | `LLM_BACKEND` | `gemini` | `fake` 為展示模式 |
 | `CHROMA_PATH` | `chroma_db/`（展示模式為 `chroma_db_demo/`） | 向量資料庫位置 |
 | `DJANGO_SECRET_KEY` | 開發用的 key | 正式環境一定要設定 |
-| `DJANGO_DEBUG` | `true` | 設成 `false` 時要另外處理靜態檔案 |
+| `DJANGO_DEBUG` | `true` | 設成 `false` 時靜態檔由 whitenoise 提供，需要先 `collectstatic`（Docker 會自動做） |
 | `DJANGO_ALLOWED_HOSTS` | 空（DEBUG 時允許 localhost） | 以逗號分隔，例如 `localhost,127.0.0.1` |
 
 ## 實際操作範例
@@ -268,7 +290,7 @@ curl -X POST http://127.0.0.1:8000/api/documents/ask/ \
 
 **不需要 API key、不打網路**：測試會把 LLM 換成假的實作，Chroma 改用記憶體模式，上傳檔案存到暫存資料夾，跑完不留任何檔案。
 
-目前共 74 個自動化測試，預設執行 72 個，2 個整合測試會顯示為已跳過（`OK (skipped=2)`）：
+目前共 82 個自動化測試，預設執行 80 個，2 個整合測試會顯示為已跳過（`OK (skipped=2)`）。CI 會在 SQLite 和 PostgreSQL 各跑一次：
 
 | 模組 | 數量 | 涵蓋內容 |
 |---|---|---|
@@ -276,6 +298,7 @@ curl -X POST http://127.0.0.1:8000/api/documents/ask/ \
 | 文件（`documents/tests.py`） | 33 | 上傳、列表（新到舊）、刪除、問答、處理狀態、重新處理、503 錯誤處理、不支援的格式回 400、副檔名不分大小寫，以及未登入、跨使用者隔離、不殘留向量、不洩漏內部細節 |
 | LLM Service（`documents/test_llm_service.py`） | 14 | 錯誤分類與重試（暫時性錯誤重試後成功、重試用完、持續性錯誤不重試、429 每日額度、逾時與連線錯誤、沒有 API key），以及呼叫 log（欄位完整、失敗記重試次數、沒有 token 用量、不含 prompt），以及在測試環境以外 INFO log 真的會印出來 |
 | 展示模式（`documents/test_demo_backend.py`） | 7 | 向量固定長度且可重現、相關文字比無關文字更接近、回答引用文件並標示展示模式、照常寫 log、設定錯誤會報錯，以及不 patch 任何東西的上傳 → 問答完整流程 |
+| 資料庫設定（`config/test_database.py`） | 8 | `DATABASE_URL` 沒設定時用 SQLite、解析 PostgreSQL 網址（含預設埠號、密碼特殊字元）、SQLite 絕對與相對路徑、不支援的資料庫會報錯 |
 | 操作介面（`frontend/tests.py`） | 6 | 首頁不需登入、載入 JS/CSS、API 位置、靜態檔存在、展示模式標籤顯示與隱藏 |
 | 整合測試（`documents/test_integration.py`） | 2 | 預設跳過；真的呼叫 Gemini，確認 `embed` 回傳 3072 維向量、`generate` 回傳文字且有 token 用量 |
 
@@ -283,6 +306,12 @@ curl -X POST http://127.0.0.1:8000/api/documents/ask/ \
 
 ```bash
 ruff check .
+```
+
+在本機用 PostgreSQL 跑測試（需要一個可以建立資料庫的帳號）：
+
+```bash
+DATABASE_URL=postgres://app:app@localhost:5432/docqa python manage.py test
 ```
 
 ### 瀏覽器驗收（選用）

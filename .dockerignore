@@ -1,0 +1,13 @@
+.git
+.github
+venv/
+.venv/
+__pycache__/
+*.pyc
+.ruff_cache/
+.env
+db.sqlite3
+media/
+chroma_db*/
+staticfiles/
+docs/screenshots/

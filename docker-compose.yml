@@ -1,0 +1,42 @@
+# 一個指令啟動整套服務：docker compose up --build
+# 打開 http://localhost:8000/
+#
+# 預設是展示模式（不需要 API key）。要接真的 Gemini：
+#   在 .env 寫 GEMINI_API_KEY=你的Key 和 LLM_BACKEND=gemini，再重新 docker compose up
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-app}
+      POSTGRES_DB: docqa
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d docqa"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  web:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgres://app:${POSTGRES_PASSWORD:-app}@db:5432/docqa
+      DJANGO_DEBUG: "false"
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-change-me-in-env-file}
+      LLM_BACKEND: ${LLM_BACKEND:-fake}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      MEDIA_ROOT: /data/media
+      CHROMA_PATH: /data/chroma
+    volumes:
+      - app_data:/data
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  app_data:
