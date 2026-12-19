@@ -1,5 +1,7 @@
 from rest_framework import serializers
 from django.contrib.auth.models import User
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 
 
 # 這是「註冊表格」，規定填寫規則
@@ -10,6 +12,16 @@ class RegisterSerializer(serializers.ModelSerializer):
     class Meta:
         model = User  # 這張表格對應到「User（使用者）」這個資料表
         fields = ('username', 'email', 'password')  # 表格上只有這三個欄位
+
+    def validate(self, attrs):
+        # 套用 settings.AUTH_PASSWORD_VALIDATORS：太短、太常見、全數字、跟帳號太像都會被擋
+        # 先用表格內容組一個「還沒存進資料庫」的 User，讓「跟帳號太像」的檢查有東西可以比
+        candidate = User(username=attrs.get('username'), email=attrs.get('email', ''))
+        try:
+            validate_password(attrs.get('password'), user=candidate)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError({'password': list(exc.messages)})
+        return attrs
 
     # 當表格內容通過檢查後，這個方法決定「怎麼把它變成真正的資料庫記錄」
     def create(self, validated_data):

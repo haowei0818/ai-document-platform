@@ -2,10 +2,16 @@
 
 一個結合 Django REST API 與 AI 檢索增強生成（RAG）的文件管理系統，讓使用者上傳文件後，能用自然語言直接向 AI 提問，取得根據自己文件內容生成的答案，而不只是關鍵字搜尋。
 
+附一個網頁操作介面，**不需要 API key 也能用展示模式直接操作**（見[三步驟試用](#三步驟試用不需要-api-key)）。
+
+![操作介面：左邊管理文件，右邊提問並顯示來源](docs/screenshots/workspace.png)
+
 ## 功能
 
-- 使用者註冊 / 登入（JWT 認證）
-- 文件上傳、列表、刪除（支援 `.txt`、`.pdf`、`.docx`）
+- 網頁操作介面：註冊登入、拖曳上傳、狀態標籤、重新處理、刪除、提問並列出來源，手機也能用
+- 展示模式（`LLM_BACKEND=fake`）：不需要 API key、不打網路，clone 下來就能操作整個流程
+- 使用者註冊 / 登入（JWT 認證，套用密碼強度檢查，access token 過期時自動續期）
+- 文件上傳、列表（新到舊）、刪除（支援 `.txt`、`.pdf`、`.docx`，副檔名不分大小寫；其他格式上傳當下就回 `400`）
 - 上傳文件自動切段、向量化，存入向量資料庫
 - 文件處理狀態（`pending` / `ready` / `failed`），處理失敗的文件可以一鍵重新處理
 - 刪除文件時同步清除向量資料庫裡的段落，不會殘留在問答結果中
@@ -22,7 +28,9 @@
 - **向量化模型**：Gemini Embedding（`gemini-embedding-001`）
 - **向量資料庫**：Chroma（`chromadb`，本機持久化模式）
 - **文件解析**：`pypdf`（PDF）、`python-docx`（Word）
-- **測試**：Django `SimpleTestCase` / DRF `APITestCase`，以假的 LLM 與記憶體模式的 Chroma 執行，不打網路、不需要 API key
+- **操作介面**：Django template + 原生 JavaScript / CSS（不需要 Node 或打包工具）
+- **測試**：Django `SimpleTestCase` / DRF `APITestCase`，以假的 LLM 與記憶體模式的 Chroma 執行，不打網路、不需要 API key；介面另有 Playwright 瀏覽器驗收腳本
+- **程式碼檢查**：`ruff`
 
 ## 系統架構：RAG 如何運作
 
@@ -34,15 +42,18 @@
 ### 分層設計
 
 ```
+frontend/（網頁）── 只呼叫下面的公開 API，不另開私有 API
 views.py（API）
   ├─ rag_utils.py   文件處理流程、所有向量的寫入與刪除（以 document_id 為單位）
-  └─ llm_service.py LLM Service：所有 Gemini 呼叫的唯一入口
+  └─ llm_service.py LLM Service：所有 AI 呼叫的唯一入口
                       ├─ embed()     文字 → 向量
-                      └─ generate()  prompt → 回答
+                      ├─ generate()  prompt → 回答
+                      └─ client      依 LLM_BACKEND 決定：gemini（真的 Gemini）或 fake（fake_gemini.py，展示模式）
 ```
 
 - 只有 `llm_service.py` 會 import Gemini SDK，其他模組都透過它呼叫 AI，方便替換模型、集中處理錯誤，也讓測試可以整個換成假的 LLM
 - Gemini client 與 sleep 函式都可以注入（dependency injection），測試不需要真的連線或等待
+- 展示模式只換掉最底層的 client，重試、錯誤分類、呼叫 log 都照常運作；它的向量（256 維）和 Gemini（3072 維）不同，所以存在獨立的 `chroma_db_demo/`，兩種模式不會互相污染
 
 ### 文件處理狀態
 
@@ -65,7 +76,7 @@ LLM Service 會先把錯誤分類，再決定要不要重試（最多 3 次，�
 | Gemini 5xx、429 每分鐘流量限制、逾時、連線錯誤 | 暫時性，重試 |
 | 429 每日額度用完（`quotaId` 含 `PerDay`）、其他 4xx、其他網路錯誤 | 持續性，不重試 |
 
-重試用完或遇到持續性錯誤時，一律丟出自訂的 `LLMUnavailableError`，呼叫端看不到 SDK 的原生例外。各 API 的處理方式：
+沒有設定 `GEMINI_API_KEY` 也視為服務無法使用（不重試，log 會提示要設定 key 或改用展示模式）。重試用完或遇到持續性錯誤時，一律丟出自訂的 `LLMUnavailableError`，呼叫端看不到 SDK 的原生例外。各 API 的處理方式：
 
 | 情境 | 回應 |
 |---|---|
@@ -99,6 +110,7 @@ INFO:documents.llm_service:llm_call operation=generate model=gemini-3.6-flash du
 |---|---|---|---|
 | POST | `/api/accounts/register/` | 註冊 | 否 |
 | POST | `/api/accounts/login/` | 登入，取得 JWT token | 否 |
+| POST | `/api/accounts/token/refresh/` | 用 refresh token 換新的 access token | 否 |
 | GET | `/api/accounts/me/` | 取得目前使用者資訊 | 是 |
 | POST | `/api/documents/upload/` | 上傳文件 | 是 |
 | GET | `/api/documents/` | 列出自己的文件 | 是 |
@@ -107,6 +119,21 @@ INFO:documents.llm_service:llm_call operation=generate model=gemini-3.6-flash du
 | POST | `/api/documents/ask/` | 針對自己的文件提問 | 是 |
 
 上傳、列表、重新處理的回應都會包含文件的 `status`。操作別人的文件一律回 `404`，不透露文件是否存在。
+網頁操作介面在 `/`。
+
+## 三步驟試用（不需要 API key）
+
+```bash
+pip install -r requirements.txt
+python manage.py migrate
+LLM_BACKEND=fake python manage.py runserver
+```
+
+打開 <http://127.0.0.1:8000/>，註冊一個帳號就能上傳、提問。展示模式的回答會直接引用最相關的段落，並在畫面右上角標示「展示模式」；換成真的 Gemini 只要拿掉 `LLM_BACKEND=fake` 並設定 API key。
+
+| 登入 | 手機版 | AI 服務無法使用時 |
+|---|---|---|
+| ![登入畫面](docs/screenshots/login.png) | ![手機版](docs/screenshots/mobile.png) | ![顯示 503 訊息](docs/screenshots/llm-unavailable.png) |
 
 ## 本機執行方式
 
@@ -133,6 +160,17 @@ echo "GEMINI_API_KEY=你的Key" > .env
 python manage.py migrate
 python manage.py runserver
 ```
+
+### 環境變數（都寫在 `.env`，都可以不設）
+
+| 變數 | 預設 | 說明 |
+|---|---|---|
+| `GEMINI_API_KEY` | 無 | Gemini API key；`LLM_BACKEND=gemini` 時需要 |
+| `LLM_BACKEND` | `gemini` | `fake` 為展示模式 |
+| `CHROMA_PATH` | `chroma_db/`（展示模式為 `chroma_db_demo/`） | 向量資料庫位置 |
+| `DJANGO_SECRET_KEY` | 開發用的 key | 正式環境一定要設定 |
+| `DJANGO_DEBUG` | `true` | 設成 `false` 時要另外處理靜態檔案 |
+| `DJANGO_ALLOWED_HOSTS` | 空（DEBUG 時允許 localhost） | 以逗號分隔，例如 `localhost,127.0.0.1` |
 
 ## 實際操作範例
 
@@ -230,14 +268,26 @@ curl -X POST http://127.0.0.1:8000/api/documents/ask/ \
 
 **不需要 API key、不打網路**：測試會把 LLM 換成假的實作，Chroma 改用記憶體模式，上傳檔案存到暫存資料夾，跑完不留任何檔案。
 
-目前共 51 個自動化測試，預設執行 49 個，2 個整合測試會顯示為已跳過（`OK (skipped=2)`）：
+目前共 74 個自動化測試，預設執行 72 個，2 個整合測試會顯示為已跳過（`OK (skipped=2)`）：
 
 | 模組 | 數量 | 涵蓋內容 |
 |---|---|---|
-| 帳號（`accounts/tests.py`） | 7 | 註冊、登入、取得使用者資訊 |
-| 文件（`documents/tests.py`） | 29 | 上傳、列表、刪除、問答、處理狀態、重新處理、503 錯誤處理，以及未登入、跨使用者隔離、不殘留向量、不洩漏內部細節 |
-| LLM Service（`documents/test_llm_service.py`） | 13 | 錯誤分類與重試（暫時性錯誤重試後成功、重試用完、持續性錯誤不重試、429 每日額度、逾時與連線錯誤），以及呼叫 log（欄位完整、失敗記重試次數、沒有 token 用量、不含 prompt），以及在測試環境以外 INFO log 真的會印出來 |
+| 帳號（`accounts/tests.py`） | 12 | 註冊、登入、取得使用者資訊、密碼強度檢查、token 續期 |
+| 文件（`documents/tests.py`） | 33 | 上傳、列表（新到舊）、刪除、問答、處理狀態、重新處理、503 錯誤處理、不支援的格式回 400、副檔名不分大小寫，以及未登入、跨使用者隔離、不殘留向量、不洩漏內部細節 |
+| LLM Service（`documents/test_llm_service.py`） | 14 | 錯誤分類與重試（暫時性錯誤重試後成功、重試用完、持續性錯誤不重試、429 每日額度、逾時與連線錯誤、沒有 API key），以及呼叫 log（欄位完整、失敗記重試次數、沒有 token 用量、不含 prompt），以及在測試環境以外 INFO log 真的會印出來 |
+| 展示模式（`documents/test_demo_backend.py`） | 7 | 向量固定長度且可重現、相關文字比無關文字更接近、回答引用文件並標示展示模式、照常寫 log、設定錯誤會報錯，以及不 patch 任何東西的上傳 → 問答完整流程 |
+| 操作介面（`frontend/tests.py`） | 6 | 首頁不需登入、載入 JS/CSS、API 位置、靜態檔存在、展示模式標籤顯示與隱藏 |
 | 整合測試（`documents/test_integration.py`） | 2 | 預設跳過；真的呼叫 Gemini，確認 `embed` 回傳 3072 維向量、`generate` 回傳文字且有 token 用量 |
+
+程式碼檢查：
+
+```bash
+ruff check .
+```
+
+### 瀏覽器驗收（選用）
+
+`scripts/ui_smoke_test.py` 用 Playwright 開真的瀏覽器，把介面從註冊到刪除完整操作一遍（24 項檢查），包含弱密碼提示、擋掉不支援的格式、提問與來源、兩段式刪除確認、token 自動續期、手機版，以及沒有 API key 時上傳變「處理失敗」、提問顯示 503 訊息。使用方式寫在腳本開頭。
 
 開發時採用 TDD（先寫測試、確認紅燈、再實作），一跑就通過的測試會用「暫時改壞程式、確認測試變紅」的方式驗證它真的有效。
 
@@ -255,7 +305,9 @@ RUN_LLM_INTEGRATION=1 python manage.py test documents.test_integration
 
 - AI 回答偶爾會出現「幻覺」（回答中摻入文件未提及的內容），已透過 prompt 設計降低發生機率，但無法完全避免，這是目前 LLM 應用的普遍限制
 - `.pdf`/`.docx` 的解析仰賴第三方套件（`pypdf`、`python-docx`），排版複雜的檔案抽取效果可能受影響
-- 文件處理是同步進行的：大檔案上傳時，請求會等到所有段落向量化完成才回應
+- 文件處理是同步進行的：大檔案上傳時，請求會等到所有段落向量化完成才回應（介面上會顯示「處理中…」）
+- 展示模式的向量只是字詞重疊的統計，不懂語意；回答是直接引用段落，不是 AI 生成，只適合展示流程
+- 網頁把 JWT 存在 `localStorage`，適合作品集與內部工具；若要公開上線，建議改用 HttpOnly cookie
 - 429 錯誤的 `quotaId` 格式是參考 Google AI 開發者論壇的社群回報，並非官方文件
 
 ## 關於作者

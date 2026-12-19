@@ -1,0 +1,159 @@
+{% load static %}<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='6' y='6' width='52' height='52' rx='10' fill='none' stroke='%23b8322a' stroke-width='6'/%3E%3Ctext x='32' y='44' font-size='30' text-anchor='middle' fill='%23b8322a' font-weight='900'%3E%E5%95%8F%3C/text%3E%3C/svg%3E">
+  <title>文件問答室｜AI 文件管理平台</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=Noto+Serif+TC:wght@600;900&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{% static 'frontend/app.css' %}">
+</head>
+<body>
+  <div id="app" data-api-base="/api/" data-demo-mode="{{ demo_mode|yesno:'true,false' }}">
+
+    <header class="masthead">
+      <div class="brand">
+        <span class="brand-seal" aria-hidden="true">問</span>
+        <div>
+          <h1 class="brand-title">文件問答室</h1>
+          <p class="brand-sub">上傳你的文件，用一句話問它</p>
+        </div>
+      </div>
+      <div class="masthead-right">
+        {% if demo_mode %}
+        <span class="demo-badge" title="LLM_BACKEND=fake：不需要 API key，回答會直接引用最相關的段落">展示模式</span>
+        {% endif %}
+        <div class="session" id="session" hidden>
+          <span class="session-name" id="session-name"></span>
+          <button type="button" class="btn btn-ghost" id="logout-btn">登出</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- 登入 / 註冊 -->
+    <main class="auth" id="auth-view" hidden>
+      <section class="card auth-card">
+        <div class="tabs" role="tablist">
+          <button type="button" role="tab" class="tab is-active" data-tab="login" aria-selected="true">登入</button>
+          <button type="button" role="tab" class="tab" data-tab="register" aria-selected="false">註冊</button>
+        </div>
+
+        <form id="login-form" class="form" novalidate>
+          <label class="field">
+            <span>帳號</span>
+            <input name="username" autocomplete="username" required>
+          </label>
+          <label class="field">
+            <span>密碼</span>
+            <input name="password" type="password" autocomplete="current-password" required>
+          </label>
+          <p class="form-error" data-error></p>
+          <button type="submit" class="btn btn-primary btn-block">登入</button>
+        </form>
+
+        <form id="register-form" class="form" novalidate hidden>
+          <label class="field">
+            <span>帳號</span>
+            <input name="username" autocomplete="username" required>
+            <small class="field-error" data-field-error="username"></small>
+          </label>
+          <label class="field">
+            <span>Email（選填）</span>
+            <input name="email" type="email" autocomplete="email">
+            <small class="field-error" data-field-error="email"></small>
+          </label>
+          <label class="field">
+            <span>密碼</span>
+            <input name="password" type="password" autocomplete="new-password" required>
+            <small class="field-hint">至少 8 個字元，不能太常見、不能全是數字、不能跟帳號太像</small>
+            <small class="field-error" data-field-error="password"></small>
+          </label>
+          <p class="form-error" data-error></p>
+          <button type="submit" class="btn btn-primary btn-block">建立帳號並登入</button>
+        </form>
+      </section>
+
+      <aside class="auth-aside">
+        <h2>它怎麼運作</h2>
+        <ol class="steps">
+          <li><span><b>上傳</b>.txt、.pdf、.docx 文件</span></li>
+          <li><span><b>切段、向量化</b>，存進向量資料庫</span></li>
+          <li><span><b>提問</b>時只檢索你自己的文件</span></li>
+          <li><span><b>AI 回答</b>並列出引用來源</span></li>
+        </ol>
+      </aside>
+    </main>
+
+    <!-- 主畫面 -->
+    <main class="workspace" id="workspace-view" hidden>
+
+      <section class="card panel" aria-labelledby="docs-heading">
+        <div class="panel-head">
+          <h2 id="docs-heading">我的文件</h2>
+          <span class="count" id="doc-count">0 份</span>
+        </div>
+
+        <form id="upload-form" class="upload" novalidate>
+          <label class="dropzone" id="dropzone">
+            <input type="file" name="file" id="file-input" accept=".txt,.pdf,.docx">
+            <span class="dropzone-icon" aria-hidden="true">＋</span>
+            <span class="dropzone-text" id="dropzone-text">拖曳檔案到這裡，或<u>點一下選擇</u></span>
+            <span class="dropzone-hint">支援 .txt、.pdf、.docx</span>
+          </label>
+          <div class="upload-row">
+            <input name="title" id="title-input" placeholder="文件標題（預設用檔名）" maxlength="255">
+            <button type="submit" class="btn btn-primary" id="upload-btn">上傳</button>
+          </div>
+          <p class="form-error" data-error></p>
+        </form>
+
+        <ul class="doc-list" id="doc-list" aria-live="polite"></ul>
+        <p class="empty" id="doc-empty">還沒有文件。先上傳一份，再到右邊提問。</p>
+      </section>
+
+      <section class="card panel ask-panel" aria-labelledby="ask-heading">
+        <div class="panel-head">
+          <h2 id="ask-heading">提問</h2>
+          <span class="count" id="ready-count">0 份可問答</span>
+        </div>
+
+        <div class="thread" id="thread" aria-live="polite">
+          <div class="thread-empty" id="thread-empty">
+            <p>問題只會在<strong>你自己</strong>上傳、狀態為「可問答」的文件裡找答案。</p>
+            <p class="muted">例如：「這份合約的付款期限是什麼時候？」</p>
+          </div>
+        </div>
+
+        <form id="ask-form" class="ask-form" novalidate>
+          <textarea name="question" id="question-input" rows="2" placeholder="輸入問題，Enter 送出，Shift+Enter 換行" required></textarea>
+          <button type="submit" class="btn btn-primary" id="ask-btn">送出</button>
+        </form>
+      </section>
+
+    </main>
+
+    <div class="toasts" id="toasts" aria-live="assertive"></div>
+  </div>
+
+  <template id="doc-item-template">
+    <li class="doc">
+      <div class="doc-main">
+        <span class="doc-ext"></span>
+        <div class="doc-text">
+          <span class="doc-title"></span>
+          <span class="doc-meta"></span>
+        </div>
+      </div>
+      <div class="doc-side">
+        <span class="status"></span>
+        <button type="button" class="icon-btn" data-action="reprocess" title="重新處理">↻</button>
+        <button type="button" class="icon-btn icon-btn-danger" data-action="delete" title="刪除">✕</button>
+      </div>
+    </li>
+  </template>
+
+  <script src="{% static 'frontend/app.js' %}"></script>
+</body>
+</html>

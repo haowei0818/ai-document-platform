@@ -1,0 +1,27 @@
+# context.md — 術語表與已確定事項
+
+## 術語表（Ubiquitous Language）
+
+| 術語 | 定義 | 程式碼中的對應名稱 |
+|---|---|---|
+| 文件（Document） | 使用者上傳的一份 `.txt` / `.pdf` / `.docx` 檔案與它的中繼資料 | `documents.models.Document` |
+| 處理狀態（status） | 文件目前能不能拿來問答：`pending` 處理中、`ready` 可問答、`failed` 處理失敗 | `Document.Status` |
+| 段落（chunk） | 文件切出來、存進 Chroma 的一小段文字與它的向量 | `rag_utils.chunk_text`、Chroma `documents` collection |
+| 重新處理（reprocess） | 把一份文件重新走一次「清舊段落 → 切段 → 向量化」流程 | `POST /api/documents/<id>/reprocess/`、`rag_utils.process_document` |
+| 問答（ask） | 針對自己所有 `ready` 文件的自然語言提問，回傳答案與來源 | `POST /api/documents/ask/`、`DocumentAskView` |
+| 來源（sources） | 問答時被檢索到的文件清單（`document_id`、`title`） | `DocumentAskView._answer` 回傳的 `sources` |
+| LLM Service | 所有 AI 呼叫（embed / generate）的唯一入口 | `documents.llm_service.LLMService` |
+| LLM 後端（LLM backend） | LLM Service 背後實際接的服務：`gemini`（預設，真的呼叫 Gemini）或 `fake`（展示模式） | `settings.LLM_BACKEND` |
+| 展示模式（demo mode） | `LLM_BACKEND=fake`：不需要 API key、不打網路，用固定規則產生向量與回答，讓人不花錢就能操作整個介面 | `documents.fake_gemini.FakeGeminiClient` |
+| 操作介面（web UI） | Django 直接提供的單頁網頁，呼叫既有 REST API 完成所有操作 | `frontend` app，網址 `/` |
+
+## 已確定事項（2026-12-19 對焦）
+
+1. 操作介面由 Django 直接提供（template + 原生 JS/CSS），不引入 Node、打包工具或雲端部署，維持零成本。
+2. 介面只呼叫既有的公開 API，不為介面另開私有 API；唯一新增的 API 是 token 續期 `POST /api/accounts/token/refresh/`。
+3. 展示模式只換掉「Gemini client」這一層，重試、log、錯誤分類全部照常運作，不變條件 2（所有 LLM 呼叫都經過 LLM Service）仍然成立。
+4. 展示模式的向量維度和 Gemini 不同，所以使用獨立的 Chroma 資料夾（`chroma_db_demo/`），兩種模式不會互相污染。
+5. 上傳不支援的副檔名改成直接回 `400`（原本是收下後變 `failed`）；副檔名判斷不分大小寫。
+6. 註冊套用 Django 的密碼強度檢查（`AUTH_PASSWORD_VALIDATORS`）。
+7. 文件列表依上傳時間新到舊排序。
+8. `SECRET_KEY`、`DEBUG`、`ALLOWED_HOSTS`、`LLM_BACKEND` 改讀環境變數（`.env`），沒設定時沿用原本的開發預設值。

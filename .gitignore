@@ -6,3 +6,4 @@ db.sqlite3
 media/
 chroma_db/
 chroma_db_test/
+chroma_db_demo/

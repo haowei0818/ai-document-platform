@@ -55,13 +55,29 @@ class LLMService:
     def _get_client(self):
         # 延遲初始化：第一次真的要呼叫時才讀 .env、才連線
         if self._client is None:
-            from dotenv import load_dotenv
-            from google import genai
-
-            load_dotenv()
-            api_key = self._api_key or os.environ.get('GEMINI_API_KEY')
-            self._client = genai.Client(api_key=api_key)
+            self._client = self._create_client()
         return self._client
+
+    def _create_client(self):
+        """依 settings.LLM_BACKEND 決定要接哪一種 client。"""
+        from django.conf import settings
+        backend = getattr(settings, 'LLM_BACKEND', 'gemini')
+        if backend == 'fake':
+            # 展示模式：不需要 API key、不打網路；重試和 log 照常運作
+            from .fake_gemini import FakeGeminiClient
+            return FakeGeminiClient()
+        if backend != 'gemini':
+            raise ValueError(f"LLM_BACKEND 只能是 'gemini' 或 'fake'，目前是 {backend!r}")
+        from dotenv import load_dotenv
+        from google import genai
+
+        load_dotenv()
+        api_key = self._api_key or os.environ.get('GEMINI_API_KEY')
+        if not api_key:
+            # 設定問題不是暫時性錯誤，不用重試；但對外一樣只說「AI 服務暫時無法使用」
+            logger.warning('GEMINI_API_KEY 未設定：請在 .env 填入 key，或用 LLM_BACKEND=fake 啟動展示模式')
+            raise LLMUnavailableError('LLM 服務暫時無法使用')
+        return genai.Client(api_key=api_key)
 
     def _call_with_retry(self, operation, model, func):
         attempt = 0                                  # 已經重試幾次

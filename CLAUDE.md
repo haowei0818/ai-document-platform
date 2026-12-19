@@ -2,7 +2,9 @@
 
 ## 專案是什麼
 Django REST API + RAG（Gemini + Chroma）文件問答平台，是轉職 Python 後端工程師的作品集。
-方向：程式碼品質、測試完整度、README。**不做前端、不做雲端部署。全程零成本**（只用 Gemini 免費額度，不引入付費服務）。
+方向：程式碼品質、測試完整度、README。**不做雲端部署。全程零成本**（只用 Gemini 免費額度，不引入付費服務）。
+前端只有 `frontend/` 這個 Django 直接提供的單頁操作介面（template + 原生 JS/CSS），不引入 Node 或打包工具；介面只呼叫既有的公開 API。
+術語表與已確定事項在 `context.md`。
 
 ## 目前任務
 照 `docs/tickets-llm-hardening.md` 的順序實作（T0 → T9）。
@@ -14,7 +16,9 @@ Django REST API + RAG（Gemini + Chroma）文件問答平台，是轉職 Python 
 ## 開發環境
 - 家裡電腦：Windows + WSL2（Ubuntu）+ VS Code Remote-WSL，專案在 `~/projects/ai_document_platform`
 - 開始前：`cd ~/projects/ai_document_platform && source venv/bin/activate`，確認提示字元有 `(venv)`
-- 跑測試：`python manage.py test`
+- 驗證指令（每次改完都要全過）：`ruff check . && python manage.py check && python manage.py makemigrations --check --dry-run && python manage.py test`
+- 介面有改動時，另外跑瀏覽器驗收：見 `scripts/ui_smoke_test.py` 開頭說明
+- 不需要 API key 的展示模式：`LLM_BACKEND=fake python manage.py runserver`
 - 注意：專案內的 `learning-notes/` 子資料夾，跟獨立的 `~/projects/learning-notes/`（learning-journal repo）同名但不是同一個，用 `git remote -v` 確認
 
 ## 帶領方式（我是自學轉職、非本科系，英文不太好）
@@ -27,6 +31,6 @@ Django REST API + RAG（Gemini + Chroma）文件問答平台，是轉職 Python 
 7. 每一步做完，告訴我接下來做什麼、目前在整體進度的哪裡
 
 ## Git 規則
-- push 前一律先跑 `git status`，確認沒有 `db.sqlite3`、`venv/`、`chroma_db*/`、`.env`、`media/`
+- push 前一律先跑 `git status`，確認沒有 `db.sqlite3`、`venv/`、`chroma_db*/`（含 `chroma_db_demo/`）、`.env`、`media/`
 - 每張任務卡完成、測試全綠後再 commit，commit 訊息說明這次改了什麼
 - 完成一張卡並 push 後，幫我整理一份學習筆記（今天完成的事 + 程式碼、核心概念、待釐清問題、下一步）

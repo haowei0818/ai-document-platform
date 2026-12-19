@@ -1,5 +1,8 @@
 import logging
+import os
 import uuid
+
+from django.conf import settings
 
 from .llm_service import LLMService
 from .models import Document
@@ -18,18 +21,27 @@ def chunk_text(text, chunk_size=500, overlap=50):
     return chunks
 
 
+SUPPORTED_EXTENSIONS = ('.txt', '.pdf', '.docx')
+
+
+def file_extension(file_name):
+    """取出小寫的副檔名，例如 'NOTES.TXT' → '.txt'；沒有副檔名時回傳 ''。"""
+    return os.path.splitext(file_name)[1].lower()
+
+
 def extract_text_from_file(file_path):
-    if file_path.endswith('.txt'):
+    extension = file_extension(file_path)
+    if extension == '.txt':
         with open(file_path, 'r', encoding='utf-8') as f:
             return f.read()
-    elif file_path.endswith('.pdf'):
+    elif extension == '.pdf':
         from pypdf import PdfReader
         reader = PdfReader(file_path)
         text = ''
         for page in reader.pages:
             text += page.extract_text() or ''
         return text
-    elif file_path.endswith('.docx'):
+    elif extension == '.docx':
         from docx import Document as DocxDocument
         doc = DocxDocument(file_path)
         text = '\n'.join([para.text for para in doc.paragraphs])
@@ -46,7 +58,7 @@ def get_chroma_client():
     global _chroma_client
     if _chroma_client is None:
         import chromadb
-        _chroma_client = chromadb.PersistentClient(path="./chroma_db")
+        _chroma_client = chromadb.PersistentClient(path=settings.CHROMA_PATH)
     return _chroma_client
 
 

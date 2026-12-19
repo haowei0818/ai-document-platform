@@ -1,0 +1,7 @@
+# 護欄：用 ruff 擋掉「沒用到的 import、未定義的名稱、行尾空白」這類錯誤
+# 執行：ruff check .
+extend-exclude = ["*/migrations/*"]
+
+[lint]
+select = ["E", "F", "W"]
+ignore = ["E501"]   # 行太長先不管：註解是中文，長度限制意義不大
