@@ -43,6 +43,8 @@ with sync_playwright() as p:
     errors = []
     page.on('console', lambda m: errors.append(m.text) if m.type == 'error' and 'fonts.g' not in m.text else None)
     page.on('pageerror', lambda e: errors.append(str(e)))
+    requested = []
+    page.on('request', lambda r: requested.append(r.url))
     page.goto(BASE + '/')
     expect(page.locator('#auth-view')).to_be_visible()
     check('首頁顯示登入畫面', page.locator('#auth-view').is_visible())
@@ -96,6 +98,7 @@ with sync_playwright() as p:
     page.wait_for_timeout(300)
     check('回答引用松仁路', '松仁路' in ans.inner_text())
     check('來源顯示「公司資訊」', '公司資訊' in [c.inner_text() for c in ans.locator('.source-chip').all()])
+    check('回答用串流 API（一段一段出現）', any('/api/documents/ask/stream/' in u for u in requested))
     page.fill('#question-input', '特休假有幾天？')
     page.click('#ask-btn')
     ans2 = page.locator('.a').nth(1)

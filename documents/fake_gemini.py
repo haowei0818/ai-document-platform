@@ -14,6 +14,7 @@ from types import SimpleNamespace
 DIMENSIONS = 256          # 向量長度；真的 gemini-embedding-001 是 3072
 ANSWER_MAX_CHARS = 300    # 展示模式回答最多引用多少字
 DEMO_LABEL = '【展示模式】'
+STREAM_PIECE_CHARS = 6    # 串流時每一段幾個字
 
 
 def _features(text):
@@ -75,6 +76,12 @@ class _FakeModels:
         text = answer_from_prompt(contents)
         usage = SimpleNamespace(total_token_count=len(contents) + len(text))
         return SimpleNamespace(text=text, usage_metadata=usage)
+
+    def generate_content_stream(self, model, contents):
+        """把回答切成每 6 個字一段，模擬真的 Gemini 一段一段回傳。"""
+        text = answer_from_prompt(contents)
+        for start in range(0, len(text), STREAM_PIECE_CHARS):
+            yield SimpleNamespace(text=text[start:start + STREAM_PIECE_CHARS], usage_metadata=None)
 
 
 class FakeGeminiClient:
