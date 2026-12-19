@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 import chromadb
 from django.contrib.auth.models import User
+from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
@@ -85,6 +86,7 @@ class DocumentTests(APITestCase):
         super().tearDownClass()
 
     def setUp(self):
+        cache.clear()   # 提問頻率限制的計數存在 cache，每個測試從 0 開始
         # 擦黑板：每個測試開始前清空 Chroma
         for collection in self.chroma.list_collections():
             self.chroma.delete_collection(collection.name)
@@ -165,7 +167,7 @@ class DocumentTests(APITestCase):
         self.client.force_authenticate(user=self.user_a)
         self._upload()
         response = self.client.get(reverse('document-list'))
-        self.assertEqual(response.data[0]['status'], 'ready')
+        self.assertEqual(response.data['results'][0]['status'], 'ready')
 
     # ---------- 上傳檔案格式檢查 ----------
 
@@ -195,7 +197,7 @@ class DocumentTests(APITestCase):
         self.client.force_authenticate(user=self.user_a)
         self._upload('第一份')
         self._upload('第二份')
-        titles = [d['title'] for d in self.client.get(reverse('document-list')).data]
+        titles = [d['title'] for d in self.client.get(reverse('document-list')).data['results']]
         self.assertEqual(titles, ['第二份', '第一份'])
 
     # ---------- T5：手動重新處理 ----------
@@ -306,7 +308,7 @@ class DocumentTests(APITestCase):
         self._upload()
         response = self.client.get(reverse('document-list'))
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 1)
+        self.assertEqual(len(response.data['results']), 1)
 
     def test_list_unauthenticated(self):
         response = self.client.get(reverse('document-list'))
@@ -319,7 +321,7 @@ class DocumentTests(APITestCase):
         self.client.force_authenticate(user=self.user_b)
         response = self.client.get(reverse('document-list'))
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 0)
+        self.assertEqual(len(response.data['results']), 0)
 
     def test_delete_success(self):
         self.client.force_authenticate(user=self.user_a)

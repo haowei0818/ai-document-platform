@@ -63,6 +63,9 @@ INSTALLED_APPS = [
     'documents',
     'frontend',
     'rest_framework',
+    'drf_spectacular',
+    'drf_spectacular_sidecar',   # Swagger 頁面需要的 JS/CSS 放在本機，不依賴外部 CDN
+    'django_tasks_db',   # 背景工作存在資料庫（TASKS_BACKEND=database 時使用）
 ]
 
 MIDDLEWARE = [
@@ -146,6 +149,26 @@ REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
         'rest_framework_simplejwt.authentication.JWTAuthentication',
     ),
+    'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',   # 自動產生 OpenAPI（API 規格書）
+    # 提問頻率限制：每位使用者每分鐘最多幾次，保護 Gemini 免費額度（例：ASK_RATE_LIMIT=5/min）
+    'DEFAULT_THROTTLE_RATES': {
+        'ask': os.environ.get('ASK_RATE_LIMIT', '20/min'),
+    },
+}
+
+# 上傳檔案大小上限（MB）
+MAX_UPLOAD_SIZE_MB = int(os.environ.get('MAX_UPLOAD_SIZE_MB', '10'))
+
+# API 文件（/api/docs/ 是 Swagger 頁面，/api/schema/ 是 OpenAPI 規格檔）
+SPECTACULAR_SETTINGS = {
+    'TITLE': 'AI 文件管理平台 API',
+    'DESCRIPTION': '上傳文件、管理處理狀態，並針對自己的文件用自然語言提問（RAG）。'
+                   '先呼叫 login 取得 access token，再按右上角 Authorize 貼上。',
+    'VERSION': '1.0.0',
+    'SERVE_INCLUDE_SCHEMA': False,
+    'COMPONENT_SPLIT_REQUEST': True,   # 上傳時才會正確顯示「選擇檔案」
+    'SWAGGER_UI_DIST': 'SIDECAR',
+    'SWAGGER_UI_FAVICON_HREF': 'SIDECAR',
 }
 MEDIA_URL = '/media/'
 MEDIA_ROOT = Path(os.environ.get('MEDIA_ROOT', BASE_DIR / 'media'))
@@ -153,6 +176,24 @@ MEDIA_ROOT = Path(os.environ.get('MEDIA_ROOT', BASE_DIR / 'media'))
 # LLM 後端：'gemini'（預設，真的呼叫 Gemini，需要 GEMINI_API_KEY）
 #           'fake'  （展示模式：不需要 API key、不打網路，用固定規則產生向量與回答）
 LLM_BACKEND = os.environ.get('LLM_BACKEND', 'gemini').strip().lower()
+
+# Chroma server（Docker 用）：有設定 CHROMA_HOST 就連到 server，沒有就用上面的本機資料夾
+CHROMA_HOST = os.environ.get('CHROMA_HOST', '')
+CHROMA_PORT = int(os.environ.get('CHROMA_PORT', '8000'))
+# 同一個 Chroma server 上，展示模式和 Gemini 的向量分開放（維度不同，不能混在同一個 collection）
+CHROMA_COLLECTION = 'documents_demo' if LLM_BACKEND == 'fake' else 'documents'
+
+# 背景工作（Django Tasks）：'immediate'（預設，收件後立刻在同一個請求處理）
+#                          'database'（存進資料庫，由 python manage.py db_worker 處理；Docker 用這個）
+TASKS_BACKEND = os.environ.get('TASKS_BACKEND', 'immediate').strip().lower()
+TASKS = {
+    'default': {
+        'BACKEND': {
+            'immediate': 'django.tasks.backends.immediate.ImmediateBackend',
+            'database': 'django_tasks_db.DatabaseBackend',
+        }[TASKS_BACKEND],
+    },
+}
 
 # Chroma 存放位置；展示模式的向量維度和 Gemini 不同，所以分開存，避免互相污染
 CHROMA_PATH = os.environ.get(

@@ -78,12 +78,15 @@ with sync_playwright() as p:
     page.fill('#title-input', '公司資訊')
     page.click('#upload-btn')
     expect(page.locator('.doc')).to_have_count(1)
-    check('txt 上傳後狀態為可問答', page.locator('.doc .status').first.inner_text() == '可問答')
+    # 背景處理（Docker）時會先顯示「處理中」，介面每 2 秒查一次，最後變成「可問答」
+    expect(page.locator('.doc .status').first).to_have_text('可問答', timeout=20000)
+    check('txt 上傳後狀態變成可問答', True)
     page.set_input_files('#file-input', f'{FIX}/handbook.docx')
     page.click('#upload-btn')
     expect(page.locator('.doc')).to_have_count(2)
     check('docx 標題預設用檔名、排在最上面', page.locator('.doc .doc-title').first.inner_text() == 'handbook')
-    check('可問答計數 = 2', page.locator('#ready-count').inner_text() == '2 份可問答')
+    expect(page.locator('#ready-count')).to_have_text('2 份可問答', timeout=20000)
+    check('可問答計數 = 2', True)
 
     # 提問
     page.fill('#question-input', '公司在哪裡？')
@@ -103,8 +106,8 @@ with sync_playwright() as p:
 
     # 重新處理
     page.locator('.doc').first.locator('[data-action=reprocess]').click()
-    page.wait_for_timeout(800)
-    check('重新處理後仍為可問答', page.locator('.doc .status').first.inner_text() == '可問答')
+    expect(page.locator('.doc .status').first).to_have_text('可問答', timeout=20000)
+    check('重新處理後仍為可問答', True)
 
     # 刪除（按兩下）
     target = page.locator('.doc', has_text='公司資訊')
@@ -126,6 +129,13 @@ with sync_playwright() as p:
     expect(page.locator('.doc')).to_have_count(1)
     stored = page.evaluate("() => JSON.parse(localStorage.getItem('docqa.auth')).access")
     check('access 失效時自動用 refresh 續期', stored != 'broken')
+
+    # API 文件頁
+    docs = browser.new_page()
+    docs.goto(BASE + '/api/docs/')
+    expect(docs.locator('.swagger-ui .info .title')).to_contain_text('AI 文件管理平台 API', timeout=20000)
+    check('Swagger API 文件頁可以打開', True)
+    docs.close()
 
     # 手機版
     page.set_viewport_size({'width': 390, 'height': 844})

@@ -4,6 +4,7 @@ import tempfile
 
 import chromadb
 from django.contrib.auth.models import User
+from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import SimpleTestCase, override_settings
 from django.urls import reverse
@@ -75,6 +76,7 @@ class FakeBackendEndToEndTests(APITestCase):
         super().tearDownClass()
 
     def setUp(self):
+        cache.clear()   # 提問頻率限制的計數存在 cache，每個測試從 0 開始
         for collection in self.chroma.list_collections():
             self.chroma.delete_collection(collection.name)
         self.user = User.objects.create_user(username='demo', password='testpass123')

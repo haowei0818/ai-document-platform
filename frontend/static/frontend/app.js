@@ -196,7 +196,11 @@
   });
 
   $('logout-btn').addEventListener('click', () => {
+    stopWatching();
     auth.clear();
+    documents = [];
+    totalCount = 0;
+    nextPage = null;
     $('doc-list').replaceChildren();
     resetThread();
     showAuth();
@@ -205,7 +209,11 @@
   // ---------- 3. 文件 ----------
 
   const STATUS_LABEL = { ready: '可問答', pending: '處理中', failed: '處理失敗' };
-  let documents = [];
+  let documents = [];        // 目前畫面上的文件（可能只是前幾頁）
+  let totalCount = 0;        // 伺服器上的文件總數
+  let nextPage = null;       // 下一頁的頁碼；null 代表沒有下一頁
+  let pollTimer = null;      // 追蹤「處理中」文件的計時器
+  const POLL_MS = 2000;
 
   function fileExtension(url) {
     const name = decodeURIComponent(String(url).split('?')[0].split('/').pop() || '');
@@ -235,24 +243,87 @@
       return item;
     }));
     const ready = documents.filter((d) => d.status === 'ready').length;
-    $('doc-count').textContent = `${documents.length} 份`;
+    $('doc-count').textContent = `${totalCount} 份`;
     $('ready-count').textContent = `${ready} 份可問答`;
     $('doc-empty').hidden = documents.length > 0;
+    $('load-more').hidden = nextPage === null;
+  }
+
+  // 列表 API 有分頁：{count, next, previous, results}
+  function pageNumber(nextUrl) {
+    if (!nextUrl) return null;
+    return new URL(nextUrl, window.location.origin).searchParams.get('page');
   }
 
   async function loadDocuments() {
     try {
-      documents = await request('documents/');
+      const data = await request('documents/');
+      documents = data.results;
+      totalCount = data.count;
+      nextPage = pageNumber(data.next);
       renderDocuments();
+      watchPending();
     } catch (err) {
       if (err.status !== 401) toast(err.message, 'error');
     }
   }
 
+  $('load-more').addEventListener('click', async () => {
+    const button = $('load-more');
+    setBusy(button, true, '載入中…');
+    try {
+      const data = await request(`documents/?page=${encodeURIComponent(nextPage)}`);
+      const known = new Set(documents.map((d) => d.id));
+      documents = documents.concat(data.results.filter((d) => !known.has(d.id)));
+      totalCount = data.count;
+      nextPage = pageNumber(data.next);
+      renderDocuments();
+      watchPending();
+    } catch (err) {
+      if (err.status !== 401) toast(err.message, 'error');
+    } finally {
+      setBusy(button, false);
+    }
+  });
+
   function upsertDocument(doc) {
     const index = documents.findIndex((d) => d.id === doc.id);
-    if (index >= 0) documents[index] = doc; else documents.unshift(doc);
+    if (index >= 0) documents[index] = doc;
+    else { documents.unshift(doc); totalCount += 1; }
     renderDocuments();
+  }
+
+  // 依文件狀態顯示提示
+  function announce(doc, action) {
+    if (doc.status === 'ready') toast(`「${doc.title}」${action === 'reprocess' ? '重新處理完成' : '已可問答'}`);
+    else if (doc.status === 'pending') toast(`「${doc.title}」已收下，正在背景處理…`);
+    else toast(`「${doc.title}」處理失敗，可以稍後按 ↻ 重新處理`, 'error');
+  }
+
+  // 背景處理：每 2 秒查一次「處理中」的文件，直到全部處理完
+  function watchPending() {
+    if (pollTimer || !documents.some((d) => d.status === 'pending')) return;
+    pollTimer = setInterval(async () => {
+      const pending = documents.filter((d) => d.status === 'pending');
+      if (!pending.length || !auth.load()) { stopWatching(); return; }
+      for (const doc of pending) {
+        try {
+          const latest = await request(`documents/${doc.id}/`);
+          if (latest.status !== 'pending') { upsertDocument(latest); announce(latest); }
+        } catch (err) {
+          if (err.status === 404) {   // 已經被刪掉
+            documents = documents.filter((d) => d.id !== doc.id);
+            totalCount = Math.max(0, totalCount - 1);
+            renderDocuments();
+          } else if (err.status === 401) { stopWatching(); return; }
+        }
+      }
+    }, POLL_MS);
+  }
+
+  function stopWatching() {
+    clearInterval(pollTimer);
+    pollTimer = null;
   }
 
   // 拖曳上傳
@@ -291,8 +362,8 @@
       upsertDocument(doc);
       form.reset();
       updateDropzone();
-      if (doc.status === 'ready') toast(`「${doc.title}」已可問答`);
-      else toast(`「${doc.title}」已收下，但處理失敗，可以稍後按 ↻ 重新處理`, 'error');
+      announce(doc);
+      watchPending();
     } catch (err) {
       const fieldMessages = err.data && (err.data.file || err.data.title);
       errorEl.textContent = fieldMessages ? [].concat(fieldMessages).join(' ') : err.message;
@@ -321,6 +392,7 @@
       if (button.dataset.action === 'delete') {
         await request(`documents/${id}/`, { method: 'DELETE' });
         documents = documents.filter((d) => d.id !== id);
+        totalCount = Math.max(0, totalCount - 1);
         renderDocuments();
         toast('文件已刪除，相關段落也一併清除');
       } else {
@@ -329,7 +401,8 @@
         status.className = 'status status-pending';
         const doc = await request(`documents/${id}/reprocess/`, { method: 'POST' });
         upsertDocument(doc);
-        toast(doc.status === 'ready' ? `「${doc.title}」重新處理完成` : `「${doc.title}」仍然處理失敗`, doc.status === 'ready' ? 'info' : 'error');
+        announce(doc, 'reprocess');
+        watchPending();
       }
     } catch (err) {
       item.classList.remove('is-busy');

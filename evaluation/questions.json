@@ -1,0 +1,22 @@
+[
+  {"question": "公司幾點上班？", "document": "員工手冊", "expected": "上午九點至下午六點"},
+  {"question": "每個月最多可以加班幾小時？", "document": "員工手冊", "expected": "四十六小時"},
+  {"question": "工作滿三年有幾天特休？", "document": "員工手冊", "expected": "滿三年者十四天"},
+  {"question": "特休假要多早申請？", "document": "員工手冊", "expected": "三天前提出申請"},
+  {"question": "病假超過幾天要附證明？", "document": "員工手冊", "expected": "超過三天須檢附醫院證明"},
+  {"question": "婚假有幾天？", "document": "員工手冊", "expected": "婚假為八天"},
+  {"question": "薪水哪一天發？", "document": "員工手冊", "expected": "每月五日發放"},
+  {"question": "一週可以在家工作幾天？", "document": "員工手冊", "expected": "每週最多可遠端工作兩天"},
+  {"question": "遠端工作有網路補助嗎？", "document": "員工手冊", "expected": "一千元的網路補助"},
+  {"question": "密碼至少要幾個字？", "document": "資訊安全政策", "expected": "至少十二個字元"},
+  {"question": "密碼多久要換一次？", "document": "資訊安全政策", "expected": "每九十天更換一次"},
+  {"question": "密碼打錯幾次會被鎖？", "document": "資訊安全政策", "expected": "連續輸入錯誤五次"},
+  {"question": "筆電掉了要怎麼辦？", "document": "資訊安全政策", "expected": "二十四小時內通報資訊部"},
+  {"question": "機密資料可以放個人雲端嗎？", "document": "資訊安全政策", "expected": "不得存放於個人雲端空間"},
+  {"question": "收到可疑郵件要打哪個分機？", "document": "資訊安全政策", "expected": "分機 5566"},
+  {"question": "App 支援哪些手機系統？", "document": "產品常見問題", "expected": "iOS 16 以上、Android 12 以上"},
+  {"question": "專業版一個月多少錢？", "document": "產品常見問題", "expected": "每月新台幣 149 元"},
+  {"question": "iPhone 要怎麼取消訂閱？", "document": "產品常見問題", "expected": "設定 > Apple ID > 訂閱項目"},
+  {"question": "資料多久備份一次？", "document": "產品常見問題", "expected": "每天凌晨三點自動備份"},
+  {"question": "客服電話幾點有人接？", "document": "產品常見問題", "expected": "週一至週五上午十點至晚上七點"}
+]
