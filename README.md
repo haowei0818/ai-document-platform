@@ -6,7 +6,13 @@
 
 附一個網頁操作介面，**不需要 API key 也能用展示模式直接操作**：`docker compose up --build` 一個指令就能啟動（見[用 Docker 啟動](#用-docker-啟動一個指令)）。
 
+![操作動畫：註冊、上傳兩份文件、等狀態變成可問答、提問並看到串流回答與來源](docs/screenshots/demo.gif)
+
+<details><summary>靜態截圖</summary>
+
 ![操作介面：左邊管理文件，右邊提問並顯示來源](docs/screenshots/workspace.png)
+
+</details>
 
 ## 功能
 
@@ -416,6 +422,8 @@ DATABASE_URL=postgres://app:app@localhost:5432/docqa python manage.py test
 `scripts/ui_smoke_test.py` 用 Playwright 開真的瀏覽器，把介面從註冊到刪除完整操作一遍（26 項檢查，包含 Swagger 頁面與串流提問），包含弱密碼提示、擋掉不支援的格式、提問與來源、兩段式刪除確認、token 自動續期、手機版，以及沒有 API key 時上傳變「處理失敗」、提問顯示 503 訊息。使用方式寫在腳本開頭。
 
 開發時採用 TDD（先寫測試、確認紅燈、再實作），一跑就通過的測試會用「暫時改壞程式、確認測試變紅」的方式驗證它真的有效。
+
+README 的操作動畫用 `scripts/record_demo.py` 產生（展示模式，用截圖拼成 GIF，需要 ffmpeg）。
 
 ### 真實 Gemini 整合測試
 
