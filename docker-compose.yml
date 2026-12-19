@@ -21,6 +21,7 @@ x-app: &app
     LLM_BACKEND: ${LLM_BACKEND:-fake}
     GEMINI_API_KEY: ${GEMINI_API_KEY:-}
     TASKS_BACKEND: database
+    DJANGO_CACHE: database          # 頻率限制的計數存在資料庫，web 的多個 process 共用
     CHROMA_HOST: chroma
     CHROMA_PORT: "8000"
     MEDIA_ROOT: /data/media
@@ -57,7 +58,7 @@ services:
 
   migrate:
     <<: *app
-    command: python manage.py migrate --noinput
+    command: sh -c "python manage.py migrate --noinput && python manage.py createcachetable"
     depends_on:
       db:
         condition: service_healthy
@@ -66,6 +67,11 @@ services:
     <<: *app
     ports:
       - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
     depends_on:
       migrate:
         condition: service_completed_successfully

@@ -49,8 +49,17 @@ jobs:
         with:
           python-version: '3.13'
           cache: pip
-      - run: pip install -r requirements.txt
+      - run: pip install -r requirements.txt coverage
       - run: python manage.py check
       - run: python manage.py makemigrations --check --dry-run
       - run: python manage.py spectacular --validate --fail-on-warn --file /tmp/schema.yml   # API 文件不能有警告
-      - run: python manage.py test
+      # 跑全部測試並量測覆蓋率；低於 .coveragerc 的 fail_under（90%）就失敗
+      - run: coverage run manage.py test
+      - run: coverage report
+      - name: 覆蓋率寫進這次 CI 的摘要頁
+        if: always()
+        run: |
+          echo '### 測試覆蓋率（${{ matrix.database }}）' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          coverage report --skip-covered >> "$GITHUB_STEP_SUMMARY" || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"

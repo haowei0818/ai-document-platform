@@ -1,6 +1,7 @@
 # accounts/tests.py
 
 from django.contrib.auth.models import User
+from django.core.cache import cache
 from rest_framework.test import APITestCase
 from rest_framework import status
 from django.urls import reverse
@@ -57,6 +58,7 @@ class RegisterTests(APITestCase):
 
 class LoginTests(APITestCase):
     def setUp(self):
+        cache.clear()   # 登入次數限制的計數存在 cache，每個測試從 0 開始
         self.user = User.objects.create_user(
             username='testuser',
             password='testpass123'
@@ -93,6 +95,7 @@ class LoginTests(APITestCase):
 
 class MeViewTests(APITestCase):
     def setUp(self):
+        cache.clear()   # 登入次數限制的計數存在 cache，每個測試從 0 開始
         self.user = User.objects.create_user(
             username='testuser',
             password='testpass123'
@@ -146,6 +149,7 @@ class TokenRefreshTests(APITestCase):
     """access token 過期後，前端可以用 refresh token 換一張新的"""
 
     def setUp(self):
+        cache.clear()   # 登入次數限制的計數存在 cache，每個測試從 0 開始
         User.objects.create_user(username='testuser', password='testpass123')
 
     def test_refresh_returns_new_access_token(self):

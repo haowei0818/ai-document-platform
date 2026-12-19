@@ -16,6 +16,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from .cache import cache_config
 from .database import database_config
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -107,6 +108,9 @@ DATABASES = {
     'default': database_config(os.environ.get('DATABASE_URL'), BASE_DIR),
 }
 
+# 快取：頻率限制的計數存在這裡。DJANGO_CACHE=database 時多個 process 共用（Docker 用）
+CACHES = cache_config(os.environ.get('DJANGO_CACHE'))
+
 
 # Password validation
 # https://docs.djangoproject.com/en/6.0/ref/settings/#auth-password-validators
@@ -153,6 +157,8 @@ REST_FRAMEWORK = {
     # 提問頻率限制：每位使用者每分鐘最多幾次，保護 Gemini 免費額度（例：ASK_RATE_LIMIT=5/min）
     'DEFAULT_THROTTLE_RATES': {
         'ask': os.environ.get('ASK_RATE_LIMIT', '20/min'),
+        # 登入次數限制：同一個 IP 每分鐘最多幾次，防止暴力破解密碼
+        'login': os.environ.get('LOGIN_RATE_LIMIT', '10/min'),
     },
 }
 

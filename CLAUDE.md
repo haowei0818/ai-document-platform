@@ -7,17 +7,22 @@ Django REST API + RAG（Gemini + Chroma）文件問答平台，是轉職 Python 
 前端只有 `frontend/` 這個 Django 直接提供的單頁操作介面（template + 原生 JS/CSS），不引入 Node 或打包工具；介面只呼叫既有的公開 API。
 術語表與已確定事項在 `context.md`。
 
-## 目前任務
-照 `docs/tickets-llm-hardening.md` 的順序實作（T0 → T9）。
-- 每張卡都照 TDD：先寫測試 → 實際執行確認紅燈 → 寫程式 → 執行確認綠燈 → 必要時重構再跑一次
-- 只做該卡範圍，不順手擴張
+## 目前進度
+- LLM 整合層工程化 T0 → T9（`docs/tickets-llm-hardening.md`）：✅ 已完成
+- 網頁介面、展示模式、CI、Docker / PostgreSQL、API 文件、背景處理、API 保護、RAG 評估：✅ 已完成（PR #12～#14）
+- 還沒做：用真的 Gemini 跑 `evaluate_rag` 並更新 `docs/rag-evaluation.md`；是否部署到雲端尚未決定
+
+## 開發原則
+- 每項改動都照 TDD：先寫測試 → 實際執行確認紅燈 → 寫程式 → 執行確認綠燈 → 必要時重構再跑一次
+- 只做該項範圍，不順手擴張
 - 不能編造一定會通過的假測試；回報實際執行結果
-- 任務卡開頭的「跨卡共用的不變條件」每張卡完成後都必須成立
+- `docs/tickets-llm-hardening.md` 開頭的「跨卡共用的不變條件」每次改動後都必須成立
+- 對已經存在、一跑就綠的程式補測試時，要暫時改壞程式確認測試會變紅
 
 ## 開發環境
 - 家裡電腦：Windows + WSL2（Ubuntu）+ VS Code Remote-WSL，專案在 `~/projects/ai_document_platform`
 - 開始前：`cd ~/projects/ai_document_platform && source venv/bin/activate`，確認提示字元有 `(venv)`
-- 驗證指令（每次改完都要全過）：`ruff check . && python manage.py check && python manage.py makemigrations --check --dry-run && python manage.py spectacular --validate --fail-on-warn --file /tmp/schema.yml && python manage.py test`
+- 驗證指令（每次改完都要全過）：`ruff check . && python manage.py check && python manage.py makemigrations --check --dry-run && python manage.py spectacular --validate --fail-on-warn --file /tmp/schema.yml && coverage run manage.py test && coverage report`（覆蓋率低於 90% 會失敗）
 - 改到資料庫相關程式時，另外用 PostgreSQL 跑一次：`DATABASE_URL=postgres://app:app@localhost:5432/docqa python manage.py test`
 - 改到 RAG 切段或檢索時：`LLM_BACKEND=fake python manage.py evaluate_rag`，結果記到 `docs/rag-evaluation.md`
 - 改到 Dockerfile / docker-compose.yml 時：`docker compose up --build` 後打開 http://localhost:8000/ 實際操作
