@@ -62,7 +62,7 @@ class LoginTests(APITestCase):
             password='testpass123'
         )
         self.login_url = reverse('login')
-    
+
     def test_login_success(self):
         """測試項目 1：帳號密碼都正確，應該成功拿到 token"""
         data = {
@@ -114,3 +114,48 @@ class MeViewTests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data['username'], 'testuser')
+
+
+class RegisterPasswordStrengthTests(APITestCase):
+    """註冊時套用 Django 內建的密碼強度檢查（settings.AUTH_PASSWORD_VALIDATORS）"""
+
+    def setUp(self):
+        self.register_url = reverse('register')
+
+    def _register(self, password):
+        data = {"username": "weakuser", "email": "weak@example.com", "password": password}
+        return self.client.post(self.register_url, data, format='json')
+
+    def test_register_common_password_rejected(self):
+        response = self._register('password')      # 常見密碼
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('password', response.data)
+        self.assertFalse(User.objects.filter(username='weakuser').exists())
+
+    def test_register_numeric_short_password_rejected(self):
+        response = self._register('1234')          # 太短又全是數字
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('password', response.data)
+
+    def test_register_password_similar_to_username_rejected(self):
+        response = self._register('weakuser1')     # 跟帳號太像
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+class TokenRefreshTests(APITestCase):
+    """access token 過期後，前端可以用 refresh token 換一張新的"""
+
+    def setUp(self):
+        User.objects.create_user(username='testuser', password='testpass123')
+
+    def test_refresh_returns_new_access_token(self):
+        login = self.client.post(reverse('login'),
+                                 {"username": "testuser", "password": "testpass123"}, format='json')
+        response = self.client.post(reverse('token-refresh'),
+                                    {"refresh": login.data['refresh']}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn('access', response.data)
+
+    def test_refresh_with_invalid_token_rejected(self):
+        response = self.client.post(reverse('token-refresh'), {"refresh": "not-a-token"}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)

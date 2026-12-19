@@ -10,23 +10,42 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/6.0/ref/settings/
 """
 
+import os
 import sys
 from pathlib import Path
 
+from dotenv import load_dotenv
+
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+# 讀專案根目錄的 .env（沒有這個檔案也沒關係）；已經設定的環境變數優先
+load_dotenv(BASE_DIR / '.env')
+
+
+def env_bool(name, default):
+    """把環境變數的文字（'1'、'true'、'yes'…）轉成 True / False。"""
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    return value.strip().lower() in ('1', 'true', 'yes', 'on')
 
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.0/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-y)e^u%dk(o4fkhs%&)@apk9k1id&%okk#q9+f*qgeto-c7%iog'
+# 正式環境請在 .env 設定 DJANGO_SECRET_KEY；沒設定時使用下面這把只適合本機開發的 key
+SECRET_KEY = os.environ.get(
+    'DJANGO_SECRET_KEY',
+    'django-insecure-y)e^u%dk(o4fkhs%&)@apk9k1id&%okk#q9+f*qgeto-c7%iog',
+)
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+DEBUG = env_bool('DJANGO_DEBUG', True)
 
-ALLOWED_HOSTS = []
+# 例：DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1
+ALLOWED_HOSTS = [h.strip() for h in os.environ.get('DJANGO_ALLOWED_HOSTS', '').split(',') if h.strip()]
 
 
 # Application definition
@@ -40,6 +59,7 @@ INSTALLED_APPS = [
     'django.contrib.staticfiles',
     'accounts',
     'documents',
+    'frontend',
     'rest_framework',
 ]
 
@@ -106,7 +126,7 @@ AUTH_PASSWORD_VALIDATORS = [
 # Internationalization
 # https://docs.djangoproject.com/en/6.0/topics/i18n/
 
-LANGUAGE_CODE = 'en-us'
+LANGUAGE_CODE = 'zh-hant'   # 錯誤訊息（例如密碼強度檢查）用繁體中文
 
 TIME_ZONE = 'UTC'
 
@@ -127,6 +147,16 @@ REST_FRAMEWORK = {
 }
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
+
+# LLM 後端：'gemini'（預設，真的呼叫 Gemini，需要 GEMINI_API_KEY）
+#           'fake'  （展示模式：不需要 API key、不打網路，用固定規則產生向量與回答）
+LLM_BACKEND = os.environ.get('LLM_BACKEND', 'gemini').strip().lower()
+
+# Chroma 存放位置；展示模式的向量維度和 Gemini 不同，所以分開存，避免互相污染
+CHROMA_PATH = os.environ.get(
+    'CHROMA_PATH',
+    str(BASE_DIR / ('chroma_db_demo' if LLM_BACKEND == 'fake' else 'chroma_db')),
+)
 
 # 是否正在跑測試（python manage.py test）：給下面的 LOGGING 用，跑測試時少印一點 log
 TESTING = 'test' in sys.argv

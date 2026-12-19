@@ -2,9 +2,10 @@ import os
 import subprocess
 import sys
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from django.conf import settings
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 from google.genai import errors
 import httpx
 
@@ -271,3 +272,23 @@ class LoggingConfigTests(SimpleTestCase):
             capture_output=True, text=True,
         )
         self.assertIn('probe-visible', result.stderr)     # log 預設印在 stderr（標準錯誤輸出）
+
+
+class MissingApiKeyTests(SimpleTestCase):
+    """沒有設定 GEMINI_API_KEY 時：要變成統一的 LLMUnavailableError（問答回 503），而不是讓 API 噴 500。"""
+
+    def setUp(self):
+        env = patch.dict(os.environ, {}, clear=False)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop('GEMINI_API_KEY', None)
+        no_dotenv = patch('dotenv.load_dotenv', lambda *args, **kwargs: False)   # 不讓本機的 .env 把 key 讀回來
+        no_dotenv.start()
+        self.addCleanup(no_dotenv.stop)
+
+    @override_settings(LLM_BACKEND='gemini')
+    def test_missing_api_key_raises_llm_unavailable(self):
+        with self.assertLogs('documents.llm_service', level='WARNING') as logs:
+            with self.assertRaises(LLMUnavailableError):
+                LLMService().embed('文字')
+        self.assertIn('GEMINI_API_KEY', logs.output[0])

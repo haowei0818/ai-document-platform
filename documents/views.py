@@ -1,6 +1,5 @@
 import logging
 
-from django.shortcuts import render
 from rest_framework import generics, status
 from rest_framework.views import APIView
 from rest_framework.response import Response
@@ -27,7 +26,8 @@ class DocumentListView(generics.ListAPIView):
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-        return Document.objects.filter(user=self.request.user)
+        # 新上傳的排最前面；同一時間上傳的再用 id 排，順序才穩定
+        return Document.objects.filter(user=self.request.user).order_by('-uploaded_at', '-id')
 
 
 class DocumentDeleteView(generics.DestroyAPIView):

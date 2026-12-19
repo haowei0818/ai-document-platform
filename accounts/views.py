@@ -1,7 +1,6 @@
 from rest_framework import generics
 from django.contrib.auth.models import User
 from .serializers import RegisterSerializer, UserSerializer
-from rest_framework_simplejwt.views import TokenObtainPairView
 
 # 「註冊」這個櫃檯：負責處理新使用者的建立
 class RegisterView(generics.CreateAPIView):

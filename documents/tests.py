@@ -167,6 +167,37 @@ class DocumentTests(APITestCase):
         response = self.client.get(reverse('document-list'))
         self.assertEqual(response.data[0]['status'], 'ready')
 
+    # ---------- 上傳檔案格式檢查 ----------
+
+    def _upload_named(self, filename, content='測試內容'):
+        file = SimpleUploadedFile(filename, content.encode('utf-8'))
+        return self.client.post(reverse('document-upload'), {'title': '檔案', 'file': file})
+
+    def test_upload_unsupported_extension_rejected(self):
+        self.client.force_authenticate(user=self.user_a)
+        response = self._upload_named('notes.md')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('file', response.data)
+        self.assertFalse(Document.objects.exists())          # 不會留下一筆 failed 文件
+
+    def test_upload_file_without_extension_rejected(self):
+        self.client.force_authenticate(user=self.user_a)
+        response = self._upload_named('README')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_upload_uppercase_extension_accepted(self):
+        self.client.force_authenticate(user=self.user_a)
+        response = self._upload_named('NOTES.TXT')
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data['status'], 'ready')   # 大寫副檔名也讀得出內容
+
+    def test_list_newest_first(self):
+        self.client.force_authenticate(user=self.user_a)
+        self._upload('第一份')
+        self._upload('第二份')
+        titles = [d['title'] for d in self.client.get(reverse('document-list')).data]
+        self.assertEqual(titles, ['第二份', '第一份'])
+
     # ---------- T5：手動重新處理 ----------
 
     def _reprocess(self, document_id):
