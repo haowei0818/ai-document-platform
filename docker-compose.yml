@@ -3,6 +3,32 @@
 #
 # 預設是展示模式（不需要 API key）。要接真的 Gemini：
 #   在 .env 寫 GEMINI_API_KEY=你的Key 和 LLM_BACKEND=gemini，再重新 docker compose up
+#
+# 服務：
+#   db      PostgreSQL：使用者、文件資料、背景工作佇列
+#   chroma  向量資料庫 server：web 和 worker 共用
+#   migrate 啟動時先套用資料庫遷移，做完就結束（避免 web 和 worker 同時遷移而互相干擾）
+#   web     Django + gunicorn：網頁與 API（上傳只負責收件，回應 status=pending）
+#   worker  背景工作：切段、向量化，把文件改成 ready / failed
+
+x-app: &app
+  build: .
+  environment: &app-env
+    DATABASE_URL: postgres://app:${POSTGRES_PASSWORD:-app}@db:5432/docqa
+    DJANGO_DEBUG: "false"
+    DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1
+    DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-change-me-in-env-file}
+    LLM_BACKEND: ${LLM_BACKEND:-fake}
+    GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    TASKS_BACKEND: database
+    CHROMA_HOST: chroma
+    CHROMA_PORT: "8000"
+    MEDIA_ROOT: /data/media
+    ASK_RATE_LIMIT: ${ASK_RATE_LIMIT:-20/min}
+    MAX_UPLOAD_SIZE_MB: ${MAX_UPLOAD_SIZE_MB:-10}
+  volumes:
+    - media_data:/data/media      # web 收下的檔案，worker 要讀得到
+
 services:
   db:
     image: postgres:16
@@ -18,25 +44,44 @@ services:
       timeout: 5s
       retries: 10
 
-  web:
+  chroma:
     build: .
-    ports:
-      - "8000:8000"
-    environment:
-      DATABASE_URL: postgres://app:${POSTGRES_PASSWORD:-app}@db:5432/docqa
-      DJANGO_DEBUG: "false"
-      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1
-      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-change-me-in-env-file}
-      LLM_BACKEND: ${LLM_BACKEND:-fake}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      MEDIA_ROOT: /data/media
-      CHROMA_PATH: /data/chroma
+    command: chroma run --path /data/chroma --host 0.0.0.0 --port 8000
     volumes:
-      - app_data:/data
+      - chroma_data:/data/chroma
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v2/heartbeat')"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  migrate:
+    <<: *app
+    command: python manage.py migrate --noinput
     depends_on:
       db:
         condition: service_healthy
 
+  web:
+    <<: *app
+    ports:
+      - "8000:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      chroma:
+        condition: service_healthy
+
+  worker:
+    <<: *app
+    command: python manage.py db_worker --no-reload
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      chroma:
+        condition: service_healthy
+
 volumes:
   postgres_data:
-  app_data:
+  chroma_data:
+  media_data:

@@ -4,12 +4,28 @@ from rest_framework import generics, status
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from .models import Document
-from .serializers import DocumentSerializer, DocumentAskSerializer
+from drf_spectacular.utils import OpenApiResponse, extend_schema
+from .serializers import AskAnswerSerializer, DocumentAskSerializer, DocumentSerializer, ErrorSerializer
+from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import IsAuthenticated
-from .rag_utils import process_document, get_chroma_collection, delete_document_chunks
+from rest_framework.throttling import UserRateThrottle
+from .rag_utils import get_chroma_collection, delete_document_chunks
+from .tasks import enqueue_processing
 from .llm_service import LLMService, LLMUnavailableError
 
 logger = logging.getLogger(__name__)
+
+
+class DocumentPagination(PageNumberPagination):
+    """文件列表分頁：預設一頁 20 筆，可以用 ?page_size= 調整，最多 100 筆。"""
+    page_size = 20
+    page_size_query_param = 'page_size'
+    max_page_size = 100
+
+
+class AskRateThrottle(UserRateThrottle):
+    """提問頻率限制：依使用者分開計算，次數設定在 settings 的 DEFAULT_THROTTLE_RATES['ask']。"""
+    scope = 'ask'
 
 
 class DocumentUploadView(generics.CreateAPIView):
@@ -18,19 +34,21 @@ class DocumentUploadView(generics.CreateAPIView):
 
     def perform_create(self, serializer):
         instance = serializer.save(user=self.request.user)
-        process_document(instance)
+        enqueue_processing(instance)          # 排進背景處理；回應裡的 status 可能是 pending
 
 
 class DocumentListView(generics.ListAPIView):
     serializer_class = DocumentSerializer
     permission_classes = [IsAuthenticated]
+    pagination_class = DocumentPagination
 
     def get_queryset(self):
         # 新上傳的排最前面；同一時間上傳的再用 id 排，順序才穩定
         return Document.objects.filter(user=self.request.user).order_by('-uploaded_at', '-id')
 
 
-class DocumentDeleteView(generics.DestroyAPIView):
+class DocumentDetailView(generics.RetrieveDestroyAPIView):
+    """GET 查詢單一文件（介面用來追蹤處理狀態）、DELETE 刪除。"""
     serializer_class = DocumentSerializer
     permission_classes = [IsAuthenticated]
 
@@ -51,12 +69,22 @@ class DocumentReprocessView(generics.GenericAPIView):
 
     def post(self, request, pk):
         document = self.get_object()          # 找不到（或不是自己的）→ 自動回 404
-        process_document(document)            # 跟上傳走同一條流程
+        enqueue_processing(document)          # 跟上傳走同一條流程（背景處理）
         return Response(self.get_serializer(document).data)
 
 class DocumentAskView(APIView):
     permission_classes = [IsAuthenticated]
+    throttle_classes = [AskRateThrottle]
 
+    @extend_schema(
+        summary='針對自己的文件提問',
+        request=DocumentAskSerializer,
+        responses={
+            200: AskAnswerSerializer,
+            429: OpenApiResponse(description='提問太頻繁，請稍後再試（回應標頭 Retry-After 為等待秒數）'),
+            503: OpenApiResponse(ErrorSerializer, description='AI 服務暫時無法使用'),
+        },
+    )
     def post(self, request):
         serializer = DocumentAskSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)

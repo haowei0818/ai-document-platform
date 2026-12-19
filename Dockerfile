@@ -18,11 +18,11 @@ COPY . .
 RUN DJANGO_SECRET_KEY=collectstatic-only python manage.py collectstatic --noinput
 
 # 不用 root 執行，比較安全；/data 放上傳的檔案和向量資料庫
-RUN useradd --create-home app && mkdir -p /data && chown -R app /app /data
+RUN useradd --create-home app && mkdir -p /data/media /data/chroma && chown -R app /app /data
 USER app
 
 EXPOSE 8000
 
-# 先套用資料庫遷移，再啟動 gunicorn
-# Chroma 的本機資料庫不適合多個 process 同時寫入，所以只開 1 個 worker，用多執行緒處理同時的請求
-CMD ["sh", "-c", "python manage.py migrate --noinput && gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers 1 --threads 4 --timeout 120 --access-logfile -"]
+# 先套用資料庫遷移，再啟動 gunicorn（2 個 process × 4 個執行緒）
+# 向量資料庫在 docker compose 裡是獨立的 Chroma server，所以可以開多個 process
+CMD ["sh", "-c", "python manage.py migrate --noinput && gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers 2 --threads 4 --timeout 120 --access-logfile -"]

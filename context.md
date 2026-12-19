@@ -14,6 +14,10 @@
 | LLM 後端（LLM backend） | LLM Service 背後實際接的服務：`gemini`（預設，真的呼叫 Gemini）或 `fake`（展示模式） | `settings.LLM_BACKEND` |
 | 展示模式（demo mode） | `LLM_BACKEND=fake`：不需要 API key、不打網路，用固定規則產生向量與回答，讓人不花錢就能操作整個介面 | `documents.fake_gemini.FakeGeminiClient` |
 | DATABASE_URL | 一個字串描述要連哪個資料庫；沒設定時用 SQLite | `config.database.database_config` |
+| 背景工作（task） | 把「處理文件」排進佇列，由 worker 執行；API 只負責收件 | `documents.tasks.process_document_task`、`enqueue_processing` |
+| worker | 執行背景工作的 process | `python manage.py db_worker`（docker compose 的 `worker`） |
+| 提問頻率限制（throttle） | 每位使用者每分鐘可以提問的次數 | `documents.views.AskRateThrottle`、`ASK_RATE_LIMIT` |
+| 命中率 / MRR | RAG 評估指標：前 k 個段落有沒有正確段落 / 正確段落排多前面 | `documents.rag_eval`、`manage.py evaluate_rag` |
 | 操作介面（web UI） | Django 直接提供的單頁網頁，呼叫既有 REST API 完成所有操作 | `frontend` app，網址 `/` |
 
 ## 已確定事項（2026-12-19 對焦）
@@ -33,3 +37,11 @@
 10. 資料庫用 `DATABASE_URL` 切換，不加 `dj-database-url` 套件，自己寫一個小函式並寫測試。
 11. Docker 只開 1 個 gunicorn worker（多執行緒），因為 Chroma 本機資料庫不適合多個 process 同時寫入。
 12. docker compose 預設是展示模式，clone 下來不需要任何設定就能啟動。
+
+## 已確定事項（2026-12-20 升級：API 文件、背景處理、API 保護、RAG 評估）
+
+13. 背景處理用 Django 6 內建 Tasks + `django-tasks-db`（佇列存在資料庫），不引入 Redis；預設 `immediate`，行為和以前一樣。
+14. 上傳與重新處理改為「標記 pending、清舊段落、排進佇列」；處理結果用 `update` 寫回，文件在處理途中被刪時不會被救回，並清掉剛寫入的段落（維持不變條件 1）。
+15. Docker 裡的 Chroma 改成獨立 server（web 和 worker 共用）；同一個 server 上，展示模式和 Gemini 用不同的 collection。
+16. **API 行為變更**：文件列表改成分頁格式 `{count, next, previous, results}`；新增 `GET /api/documents/<id>/`；提問超過頻率回 `429`；超過大小上限回 `400`。
+17. RAG 評估只量檢索（命中率、MRR），評估用記憶體 Chroma，不動正式向量資料庫。

@@ -17,8 +17,9 @@ Django REST API + RAG（Gemini + Chroma）文件問答平台，是轉職 Python 
 ## 開發環境
 - 家裡電腦：Windows + WSL2（Ubuntu）+ VS Code Remote-WSL，專案在 `~/projects/ai_document_platform`
 - 開始前：`cd ~/projects/ai_document_platform && source venv/bin/activate`，確認提示字元有 `(venv)`
-- 驗證指令（每次改完都要全過）：`ruff check . && python manage.py check && python manage.py makemigrations --check --dry-run && python manage.py test`
+- 驗證指令（每次改完都要全過）：`ruff check . && python manage.py check && python manage.py makemigrations --check --dry-run && python manage.py spectacular --validate --fail-on-warn --file /tmp/schema.yml && python manage.py test`
 - 改到資料庫相關程式時，另外用 PostgreSQL 跑一次：`DATABASE_URL=postgres://app:app@localhost:5432/docqa python manage.py test`
+- 改到 RAG 切段或檢索時：`LLM_BACKEND=fake python manage.py evaluate_rag`，結果記到 `docs/rag-evaluation.md`
 - 改到 Dockerfile / docker-compose.yml 時：`docker compose up --build` 後打開 http://localhost:8000/ 實際操作
 - 介面有改動時，另外跑瀏覽器驗收：見 `scripts/ui_smoke_test.py` 開頭說明
 - 不需要 API key 的展示模式：`LLM_BACKEND=fake python manage.py runserver`

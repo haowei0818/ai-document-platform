@@ -54,11 +54,18 @@ _chroma_client = None
 
 
 def get_chroma_client():
-    """取得共用的 Chroma 倉庫；第一次用到才建立（正式環境存在硬碟）。"""
+    """取得共用的 Chroma 倉庫；第一次用到才建立。
+
+    - 有設定 CHROMA_HOST：連到 Chroma server（Docker 裡 web 和 worker 共用同一個，可以同時讀寫）
+    - 沒有設定：存在本機資料夾 CHROMA_PATH（本機開發用，只適合單一 process）
+    """
     global _chroma_client
     if _chroma_client is None:
         import chromadb
-        _chroma_client = chromadb.PersistentClient(path=settings.CHROMA_PATH)
+        if settings.CHROMA_HOST:
+            _chroma_client = chromadb.HttpClient(host=settings.CHROMA_HOST, port=settings.CHROMA_PORT)
+        else:
+            _chroma_client = chromadb.PersistentClient(path=settings.CHROMA_PATH)
     return _chroma_client
 
 
@@ -69,7 +76,7 @@ def set_chroma_client(client):
 
 
 def get_chroma_collection():
-    return get_chroma_client().get_or_create_collection(name="documents")
+    return get_chroma_client().get_or_create_collection(name=settings.CHROMA_COLLECTION)
 
 
 def delete_document_chunks(document_id):
@@ -80,21 +87,33 @@ def delete_document_chunks(document_id):
 def process_document(document, llm=None):
     """處理一份文件：pending → 清舊 chunk → 建立 chunk → ready；失敗時清掉殘留並改成 failed。
 
-    上傳和重新處理（T5）都走這個流程。任何錯誤都會被接住並寫進 log，不會往外丟。
+    上傳和重新處理（T5）都走這個流程（現在由背景工作 documents.tasks 呼叫）。
+    任何錯誤都會被接住並寫進 log，不會往外丟。
     """
-    document.status = Document.Status.PENDING
-    document.save(update_fields=['status'])
-    delete_document_chunks(document.id)  # 先清掉舊 chunk
+    mark_pending(document)
     try:
         _index_chunks(document, llm)
-        document.status = Document.Status.READY
+        new_status = Document.Status.READY
     except Exception:
         # log 只記 document_id，不記文件內容
         logger.exception('document processing failed: document_id=%s', document.id)
         delete_document_chunks(document.id)  # 清掉處理到一半寫進去的 chunk
-        document.status = Document.Status.FAILED
-    document.save(update_fields=['status'])
+        new_status = Document.Status.FAILED
+
+    # 用 update 而不是 save：如果使用者在處理途中刪掉了文件，update 會回傳 0，不會把文件「救回來」
+    updated = Document.objects.filter(id=document.id).update(status=new_status)
+    if not updated:
+        delete_document_chunks(document.id)  # 文件已經不在了：剛剛寫進去的 chunk 也要清掉
+        logger.info('document deleted while processing: document_id=%s', document.id)
+    document.status = new_status
     return document
+
+
+def mark_pending(document):
+    """把文件改成 pending 並清掉舊 chunk（不變條件 1：只有 ready 文件才有 chunk）。"""
+    document.status = Document.Status.PENDING
+    document.save(update_fields=['status'])
+    delete_document_chunks(document.id)
 
 
 def _index_chunks(document, llm=None):

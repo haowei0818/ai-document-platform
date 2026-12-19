@@ -222,6 +222,7 @@ input:focus, textarea:focus { outline: none; border-color: var(--color-primary);
 .icon-btn-danger:hover, .icon-btn-danger.is-confirming { color: var(--color-failed); background: var(--color-failed-bg); }
 .icon-btn-danger.is-confirming { font-size: 12px; font-weight: 700; }
 .doc.is-busy { opacity: .55; pointer-events: none; }
+.load-more { margin-top: 10px; flex: none; }
 .empty { color: var(--color-muted); text-align: center; margin: 24px 0; }
 
 /* 問答 */
