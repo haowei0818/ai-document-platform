@@ -8,3 +8,5 @@ chroma_db/
 chroma_db_test/
 chroma_db_demo/
 staticfiles/
+.coverage
+htmlcov/

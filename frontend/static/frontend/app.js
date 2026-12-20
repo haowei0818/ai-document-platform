@@ -61,6 +61,19 @@
     return data;
   }
 
+  // access token 過期時，用 refresh token 換一張新的；換不到就登出
+  async function refreshAccess() {
+    const current = auth.load();
+    try {
+      const refreshed = await rawRequest('accounts/token/refresh/', { method: 'POST', body: { refresh: current.refresh } });
+      auth.save({ ...current, access: refreshed.access });
+    } catch (refreshErr) {
+      auth.clear();
+      showAuth();
+      throw new ApiError(401, { detail: '登入已過期，請重新登入。' });
+    }
+  }
+
   // 需要登入的 API：401 時試著續期一次，續期也失敗就登出
   async function request(path, options = {}) {
     const current = auth.load();
@@ -69,15 +82,52 @@
       return await rawRequest(path, { ...options, token: current.access });
     } catch (err) {
       if (err.status !== 401) throw err;
-      try {
-        const refreshed = await rawRequest('accounts/token/refresh/', { method: 'POST', body: { refresh: current.refresh } });
-        auth.save({ ...current, access: refreshed.access });
-      } catch (refreshErr) {
-        auth.clear();
-        showAuth();
-        throw new ApiError(401, { detail: '登入已過期，請重新登入。' });
-      }
+      await refreshAccess();
       return rawRequest(path, { ...options, token: auth.load().access });
+    }
+  }
+
+  // 串流 API（SSE）：收到每個事件就呼叫 onEvent(名稱, 資料)
+  // EventSource 不能帶 Authorization 標頭，所以用 fetch 自己讀串流
+  async function requestStream(path, body, onEvent) {
+    if (!auth.load()) { showAuth(); throw new ApiError(401, { detail: '請先登入。' }); }
+    const open = () => fetch(API + path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${auth.load().access}` },
+      body: JSON.stringify(body),
+    });
+    let response;
+    try {
+      response = await open();
+      if (response.status === 401) { await refreshAccess(); response = await open(); }
+    } catch (e) {
+      if (e instanceof ApiError) throw e;
+      throw new ApiError(0, null);
+    }
+    if (!response.ok) {
+      let data = null;
+      try { data = await response.json(); } catch (e) { data = null; }
+      throw new ApiError(response.status, data);
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let boundary;
+      while ((boundary = buffer.indexOf('\n\n')) >= 0) {      // 事件之間用空行分隔
+        const block = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        const fields = {};
+        block.split('\n').forEach((line) => {
+          const i = line.indexOf(': ');
+          if (i > 0) fields[line.slice(0, i)] = line.slice(i + 2);
+        });
+        if (fields.event) onEvent(fields.event, JSON.parse(fields.data || '{}'));
+      }
     }
   }
 
@@ -434,17 +484,15 @@
     return a;
   }
 
-  function renderAnswer(el, data) {
-    el.classList.remove('is-loading');
-    el.textContent = data.answer;
-    if (data.sources && data.sources.length) {
+  function renderSources(el, sourceList) {
+    if (sourceList && sourceList.length) {
       const sources = document.createElement('div');
       sources.className = 'sources';
       const label = document.createElement('span');
       label.className = 'sources-label';
       label.textContent = '來源';
       sources.appendChild(label);
-      data.sources.forEach((s) => {
+      sourceList.forEach((s) => {
         const chip = document.createElement('span');
         chip.className = 'source-chip';
         chip.textContent = s.title;
@@ -462,13 +510,33 @@
     if (!question || button.disabled) return;
     input.value = '';
     const answerEl = addExchange(question);
-    setBusy(button, true, '思考中…');
+    setBusy(button, true, '回答中…');
+    // 回答一段一段出現：先放一個空的文字節點，收到 delta 就接在後面
+    const textNode = document.createTextNode('');
+    let sources = [];
+    let started = false;
     try {
-      renderAnswer(answerEl, await request('documents/ask/', { method: 'POST', body: { question } }));
+      await requestStream('documents/ask/stream/', { question }, (name, data) => {
+        if (name === 'sources') sources = data.sources;
+        else if (name === 'delta') {
+          if (!started) { started = true; answerEl.classList.remove('is-loading'); answerEl.replaceChildren(textNode); }
+          textNode.appendData(data.text);
+          answerEl.parentElement.scrollIntoView({ block: 'end' });
+        } else if (name === 'done') {
+          answerEl.classList.remove('is-loading');
+          renderSources(answerEl, sources);
+        } else if (name === 'error') {
+          answerEl.classList.remove('is-loading');
+          const note = document.createElement('p');
+          note.className = 'stream-error';
+          note.textContent = `（回答中斷：${data.detail}）`;
+          answerEl.appendChild(note);
+        }
+      });
     } catch (err) {
       answerEl.classList.remove('is-loading');
       answerEl.classList.add('is-error');
-      answerEl.textContent = err.message;   // 例如 503：「AI 服務暫時無法使用，請稍後再試。」
+      answerEl.textContent = err.message;   // 例如 503：「AI 服務暫時無法使用，請稍後再試。」、429：提問太頻繁
     } finally {
       setBusy(button, false);
       input.focus();

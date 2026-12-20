@@ -52,6 +52,6 @@ class EvaluateCommandTests(SimpleTestCase):
             call_command('evaluate_rag', '--data', str(folder), '--chunk-sizes', '20,200', '--top-k', '3', stdout=out)
 
         report = out.getvalue()
-        self.assertIn('| 20 |', report)
-        self.assertIn('| 200 |', report)
+        self.assertIn('| vector | 20 |', report)
+        self.assertIn('| vector | 200 |', report)
         self.assertIn('100.0%', report)          # chunk 200 一定整段都在，問題一定找得到

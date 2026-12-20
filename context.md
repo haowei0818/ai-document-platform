@@ -19,6 +19,12 @@
 | 提問頻率限制（throttle） | 每位使用者每分鐘可以提問的次數 | `documents.views.AskRateThrottle`、`ASK_RATE_LIMIT` |
 | 命中率 / MRR | RAG 評估指標：前 k 個段落有沒有正確段落 / 正確段落排多前面 | `documents.rag_eval`、`manage.py evaluate_rag` |
 | 操作介面（web UI） | Django 直接提供的單頁網頁，呼叫既有 REST API 完成所有操作 | `frontend` app，網址 `/` |
+| 共用快取（shared cache） | 多個 gunicorn process 共用的計數存放處，讓頻率限制算得準 | `DJANGO_CACHE=database`、`config.cache.cache_config` |
+| 登入次數限制 | 同一個 IP 每分鐘可以登入的次數，防止暴力猜密碼 | `accounts.views.LoginRateThrottle`、`LOGIN_RATE_LIMIT` |
+| 健康檢查（healthz） | 給 Docker 確認服務活著、資料庫連得上的網址 | `GET /healthz`、`config.health.healthz` |
+| 自動重試（retry） | AI 服務暫時不能用時，背景工作隔 30、120 秒再試，最多 3 次 | `documents.tasks.MAX_ATTEMPTS`、`RETRY_DELAYS_SECONDS` |
+| 串流回答（streaming） | 回答產生一段就送一段（SSE），介面邊收邊顯示 | `POST /api/documents/ask/stream/`、`DocumentAskStreamView`、`LLMService.generate_stream` |
+| 檢索方式（retrieval mode） | `vector` 只看向量相似度；`hybrid` 再加關鍵字排名，用 RRF 合併 | `settings.RETRIEVAL_MODE`、`documents.hybrid.rerank` |
 
 ## 已確定事項（2026-12-19 對焦）
 
@@ -45,3 +51,10 @@
 15. Docker 裡的 Chroma 改成獨立 server（web 和 worker 共用）；同一個 server 上，展示模式和 Gemini 用不同的 collection。
 16. **API 行為變更**：文件列表改成分頁格式 `{count, next, previous, results}`；新增 `GET /api/documents/<id>/`；提問超過頻率回 `429`；超過大小上限回 `400`。
 17. RAG 評估只量檢索（命中率、MRR），評估用記憶體 Chroma，不動正式向量資料庫。
+
+## 已確定事項（2026-12-20 第三輪：小修正、重試、串流、混合檢索）
+
+18. Docker 用資料庫快取（`DJANGO_CACHE=database`）讓頻率限制跨 process 共用，不引入 Redis；沒設定時維持記憶體快取。
+19. 自動重試只在 `database` 背景模式生效（`immediate` 不能延後執行），只重試「AI 服務暫時不能用」，其他錯誤直接 `failed`。
+20. 串流是新增的 `ask/stream/`，原本的 `ask/` 不變；串流開始前出錯回 `503`，開始後出錯送 `error` 事件。
+21. 混合檢索預設關閉（`RETRIEVAL_MODE=vector`），等用真的 Gemini 評估後再決定預設值。

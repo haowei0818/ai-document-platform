@@ -1,0 +1,15 @@
+# 測試覆蓋率（coverage）：測試跑過了多少行程式碼
+# 執行：coverage run manage.py test && coverage report
+[run]
+source = accounts, config, documents, frontend
+omit =
+    */migrations/*
+    */test_*.py
+    */tests.py
+    config/asgi.py
+    config/wsgi.py
+
+[report]
+show_missing = true
+skip_covered = true
+fail_under = 90

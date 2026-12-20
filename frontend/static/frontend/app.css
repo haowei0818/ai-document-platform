@@ -243,6 +243,7 @@ input:focus, textarea:focus { outline: none; border-color: var(--color-primary);
 }
 .a.is-error { border-color: var(--color-failed-bg); background: #fff7f6; color: var(--color-failed); }
 .a.is-loading::after { content: "…"; display: inline-block; animation: blink 1s steps(3, end) infinite; width: 1.2em; overflow: hidden; vertical-align: bottom; }
+.stream-error { margin: 8px 0 0; color: var(--color-failed); font-size: 13px; }
 .sources { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--color-line); }
 .sources-label { color: var(--color-muted); font-size: 12px; margin-right: 2px; }
 .source-chip {

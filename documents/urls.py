@@ -7,4 +7,5 @@ urlpatterns = [
     path('<int:pk>/', views.DocumentDetailView.as_view(), name='document-delete'),
     path('<int:pk>/reprocess/', views.DocumentReprocessView.as_view(), name='document-reprocess'),
     path('ask/', views.DocumentAskView.as_view(), name='document-ask'),
+    path('ask/stream/', views.DocumentAskStreamView.as_view(), name='document-ask-stream'),
 ]

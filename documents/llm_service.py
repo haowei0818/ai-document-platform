@@ -149,3 +149,28 @@ class LLMService:
             )
         )
         return response.text
+
+    def generate_stream(self, prompt: str):
+        """串流版的 generate：一段一段 yield 回答文字（generator，產生器）。
+
+        - 還沒拿到第一段之前出錯：跟 generate 一樣分類、重試，最後丟 LLMUnavailableError
+        - 已經送出一部分之後才出錯：不能重來（前面的字已經給使用者了），直接丟 LLMUnavailableError
+        """
+        def open_stream():
+            iterator = iter(self._get_client().models.generate_content_stream(
+                model=self.GENERATE_MODEL,
+                contents=prompt,
+            ))
+            return next(iterator, None), iterator   # 先拿第一段：大部分錯誤會在這裡出現，還可以重試
+
+        start = time.monotonic()
+        first, iterator = self._call_with_retry('generate_stream', self.GENERATE_MODEL, open_stream)
+        if first is not None and first.text:
+            yield first.text
+        try:
+            for chunk in iterator:
+                if chunk.text:
+                    yield chunk.text
+        except (errors.APIError, httpx.TransportError) as exc:
+            self._log_call('generate_stream', self.GENERATE_MODEL, start, success=False, retries=0)
+            raise LLMUnavailableError('LLM 服務暫時無法使用') from exc

@@ -4,7 +4,7 @@ import uuid
 
 from django.conf import settings
 
-from .llm_service import LLMService
+from .llm_service import LLMService, LLMUnavailableError
 from .models import Document
 
 logger = logging.getLogger(__name__)
@@ -84,16 +84,27 @@ def delete_document_chunks(document_id):
     get_chroma_collection().delete(where={'document_id': document_id})
 
 
-def process_document(document, llm=None):
+def process_document(document, llm=None, allow_retry=False):
     """處理一份文件：pending → 清舊 chunk → 建立 chunk → ready；失敗時清掉殘留並改成 failed。
 
     上傳和重新處理（T5）都走這個流程（現在由背景工作 documents.tasks 呼叫）。
     任何錯誤都會被接住並寫進 log，不會往外丟。
+
+    allow_retry=True 時，如果失敗原因是 AI 服務暫時不能用（LLMUnavailableError），
+    文件會維持 pending（不是 failed），由呼叫端（背景工作）決定晚一點再試。
     """
     mark_pending(document)
     try:
         _index_chunks(document, llm)
         new_status = Document.Status.READY
+    except LLMUnavailableError:
+        delete_document_chunks(document.id)  # 清掉處理到一半寫進去的 chunk
+        if allow_retry:
+            logger.warning('document processing will retry: document_id=%s', document.id)
+            new_status = Document.Status.PENDING
+        else:
+            logger.exception('document processing failed: document_id=%s', document.id)
+            new_status = Document.Status.FAILED
     except Exception:
         # log 只記 document_id，不記文件內容
         logger.exception('document processing failed: document_id=%s', document.id)

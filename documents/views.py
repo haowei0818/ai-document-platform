@@ -1,4 +1,8 @@
+import json
 import logging
+
+from django.conf import settings
+from django.http import StreamingHttpResponse
 
 from rest_framework import generics, status
 from rest_framework.views import APIView
@@ -11,6 +15,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.throttling import UserRateThrottle
 from .rag_utils import get_chroma_collection, delete_document_chunks
 from .tasks import enqueue_processing
+from .hybrid import rerank
 from .llm_service import LLMService, LLMUnavailableError
 
 logger = logging.getLogger(__name__)
@@ -72,6 +77,54 @@ class DocumentReprocessView(generics.GenericAPIView):
         enqueue_processing(document)          # 跟上傳走同一條流程（背景處理）
         return Response(self.get_serializer(document).data)
 
+NOT_FOUND_ANSWER = '目前找不到相關的文件內容，請確認是否已上傳相關文件。'
+LLM_UNAVAILABLE_BODY = {'code': 'llm_unavailable', 'detail': 'AI 服務暫時無法使用，請稍後再試。'}
+
+
+TOP_K = 3                 # 交給 AI 的段落數
+HYBRID_CANDIDATES = 12    # 混合檢索時，向量先找幾段候選
+
+
+def retrieve(question, user_id, llm):
+    """向量化問題 → 在 Chroma 裡只查這位使用者的段落 → 回傳 (prompt, sources)；查不到時回傳 (None, [])。
+
+    settings.RETRIEVAL_MODE='hybrid' 時，先多找一些候選段落，再用關鍵字重新排序（見 hybrid.py）。
+    """
+    hybrid = settings.RETRIEVAL_MODE == 'hybrid'
+    query_embedding = llm.embed(question)
+    results = get_chroma_collection().query(
+        query_embeddings=[query_embedding],
+        n_results=HYBRID_CANDIDATES if hybrid else TOP_K,
+        where={'user_id': user_id}
+    )
+    retrieved_chunks = results['documents'][0]
+    metadatas = results['metadatas'][0]
+    if not retrieved_chunks:
+        return None, []
+    if hybrid:
+        order = rerank(question, retrieved_chunks, TOP_K)
+        retrieved_chunks = [retrieved_chunks[i] for i in order]
+        metadatas = [metadatas[i] for i in order]
+
+    context = '\n\n'.join(retrieved_chunks)
+    prompt = f"""你是一個嚴謹的文件問答助理。請「只根據」以下提供的文件內容回答問題，絕對不要加入文件內容沒有提到的資訊，也不要根據你自己的知識、常識或推測做任何補充或延伸建議。
+
+如果文件內容不足以回答問題，請直接回覆「文件中沒有提到相關資訊」，不要嘗試自行推論、舉例或給出一般性建議。
+
+文件內容：
+{context}
+
+問題：{question}"""
+
+    sources = []
+    seen_ids = set()
+    for meta in metadatas:
+        if meta['document_id'] not in seen_ids:
+            sources.append({'document_id': meta['document_id'], 'title': meta['title']})
+            seen_ids.add(meta['document_id'])
+    return prompt, sources
+
+
 class DocumentAskView(APIView):
     permission_classes = [IsAuthenticated]
     throttle_classes = [AskRateThrottle]
@@ -91,56 +144,70 @@ class DocumentAskView(APIView):
         question = serializer.validated_data['question']
 
         try:
-            return Response(self._answer(question, request.user.id))
+            llm = LLMService()
+            prompt, sources = retrieve(question, request.user.id, llm)
+            answer = llm.generate(prompt) if prompt else NOT_FOUND_ANSWER
         except LLMUnavailableError:
             # 細節（含原始 Gemini 錯誤）只寫進 log；只記 user_id，不記問題內容
             logger.exception('ask failed: llm unavailable, user_id=%s', request.user.id)
-            return Response(
-                {'code': 'llm_unavailable', 'detail': 'AI 服務暫時無法使用，請稍後再試。'},
-                status=status.HTTP_503_SERVICE_UNAVAILABLE,
-            )
+            return Response(LLM_UNAVAILABLE_BODY, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        return Response({'answer': answer, 'sources': sources})
 
-    def _answer(self, question, user_id):
-        """正常的問答流程：向量化問題 → 查 Chroma → 生成回答。"""
-        llm = LLMService()
-        collection = get_chroma_collection()
 
-        query_embedding = llm.embed(question)
-        results = collection.query(
-            query_embeddings=[query_embedding],
-            n_results=3,
-            where={'user_id': user_id}
-        )
+def sse_event(name, data):
+    """組一個 SSE 事件。data 用 JSON，回答裡有換行也不會弄亂格式。"""
+    return f'event: {name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n'
 
-        retrieved_chunks = results['documents'][0]
-        metadatas = results['metadatas'][0]
 
-        if not retrieved_chunks:
-            return {
-                'answer': '目前找不到相關的文件內容，請確認是否已上傳相關文件。',
-                'sources': []
-            }
+class DocumentAskStreamView(APIView):
+    """串流版的提問：先送來源，再一段一段送回答，最後送 done。"""
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [AskRateThrottle]     # 和一般提問共用同一個次數限制
 
-        context = '\n\n'.join(retrieved_chunks)
-        prompt = f"""你是一個嚴謹的文件問答助理。請「只根據」以下提供的文件內容回答問題，絕對不要加入文件內容沒有提到的資訊，也不要根據你自己的知識、常識或推測做任何補充或延伸建議。
+    @extend_schema(
+        summary='針對自己的文件提問（串流回答，SSE）',
+        description='回應是 text/event-stream，依序送出事件：'
+                    '`sources`（{"sources": [...]}）→ 多個 `delta`（{"text": "..."}）→ `done`（{}）。'
+                    '回答途中 AI 服務中斷時，最後一個事件是 `error`（{"code": "llm_unavailable", "detail": "..."}）。',
+        request=DocumentAskSerializer,
+        responses={
+            (200, 'text/event-stream'): OpenApiResponse(description='SSE 事件串流'),
+            429: OpenApiResponse(description='提問太頻繁，請稍後再試'),
+            503: OpenApiResponse(ErrorSerializer, description='AI 服務暫時無法使用（還沒開始回答就失敗）'),
+        },
+    )
+    def post(self, request):
+        serializer = DocumentAskSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        question = serializer.validated_data['question']
+        user_id = request.user.id
 
-如果文件內容不足以回答問題，請直接回覆「文件中沒有提到相關資訊」，不要嘗試自行推論、舉例或給出一般性建議。
+        try:
+            llm = LLMService()
+            prompt, sources = retrieve(question, user_id, llm)
+            if prompt:
+                pieces = llm.generate_stream(prompt)
+                first = next(pieces, None)     # 先拿到第一段：還沒開始回答就失敗的話，可以回 503
+            else:
+                pieces, first = iter(()), NOT_FOUND_ANSWER
+        except LLMUnavailableError:
+            logger.exception('ask stream failed: llm unavailable, user_id=%s', user_id)
+            return Response(LLM_UNAVAILABLE_BODY, status=status.HTTP_503_SERVICE_UNAVAILABLE)
 
-文件內容：
-{context}
+        def events():
+            yield sse_event('sources', {'sources': sources})
+            if first:
+                yield sse_event('delta', {'text': first})
+            try:
+                for piece in pieces:
+                    yield sse_event('delta', {'text': piece})
+            except LLMUnavailableError:
+                logger.exception('ask stream interrupted: llm unavailable, user_id=%s', user_id)
+                yield sse_event('error', LLM_UNAVAILABLE_BODY)
+                return
+            yield sse_event('done', {})
 
-問題：{question}"""
-
-        answer = llm.generate(prompt)
-
-        sources = []
-        seen_ids = set()
-        for meta in metadatas:
-            if meta['document_id'] not in seen_ids:
-                sources.append({'document_id': meta['document_id'], 'title': meta['title']})
-                seen_ids.add(meta['document_id'])
-
-        return {
-            'answer': answer,
-            'sources': sources
-        }
+        response = StreamingHttpResponse(events(), content_type='text/event-stream; charset=utf-8')
+        response['Cache-Control'] = 'no-cache'
+        response['X-Accel-Buffering'] = 'no'    # 叫前面的 proxy（例如 nginx）不要等整段收完才轉送
+        return response
