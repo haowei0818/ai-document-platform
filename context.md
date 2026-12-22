@@ -58,3 +58,8 @@
 19. 自動重試只在 `database` 背景模式生效（`immediate` 不能延後執行），只重試「AI 服務暫時不能用」，其他錯誤直接 `failed`。
 20. 串流是新增的 `ask/stream/`，原本的 `ask/` 不變；串流開始前出錯回 `503`，開始後出錯送 `error` 事件。
 21. 混合檢索預設關閉（`RETRIEVAL_MODE=vector`），等用真的 Gemini 評估後再決定預設值。
+
+## 已確定事項（2026-12-23：正式環境的 SECRET_KEY）
+
+22. `DJANGO_DEBUG=false` 時沒設定 `DJANGO_SECRET_KEY`（或設成 repo 裡公開的開發用 key）就啟動失敗（`ImproperlyConfigured`）；`DEBUG` 開著時照舊用開發用 key。docker compose 的預設值維持不變，clone 下來仍可直接啟動。
+23. `.env.example` 是 `.env` 的範本，列出所有環境變數。

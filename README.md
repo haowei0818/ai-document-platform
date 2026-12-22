@@ -257,14 +257,15 @@ python manage.py test
 ### 啟動伺服器（需要 Gemini API key）
 
 ```bash
-# 在專案根目錄建立 .env，填入自己的 Gemini API Key
-echo "GEMINI_API_KEY=你的Key" > .env
+# 在專案根目錄建立 .env（.env.example 是範本），填入自己的 Gemini API Key
+cp .env.example .env
+# 打開 .env，把 LLM_BACKEND 改成 gemini，GEMINI_API_KEY= 後面填入你的 Key
 
 python manage.py migrate
 python manage.py runserver
 ```
 
-### 環境變數（都寫在 `.env`，都可以不設）
+### 環境變數（都寫在 `.env`，範本是 `.env.example`）
 
 | 變數 | 預設 | 說明 |
 |---|---|---|
@@ -280,7 +281,7 @@ python manage.py runserver
 | `DJANGO_CACHE` | 空（記憶體快取） | `database` 時改用資料庫快取，多個 process 共用頻率限制的計數（需要先 `python manage.py createcachetable`，Docker 會自動做） |
 | `RETRIEVAL_MODE` | `vector` | `hybrid` 時加上關鍵字排名（見 [docs/rag-evaluation.md](docs/rag-evaluation.md)） |
 | `MAX_UPLOAD_SIZE_MB` | `10` | 上傳檔案大小上限 |
-| `DJANGO_SECRET_KEY` | 開發用的 key | 正式環境一定要設定 |
+| `DJANGO_SECRET_KEY` | 開發用的 key（只在 `DJANGO_DEBUG=true` 時） | `DJANGO_DEBUG=false` 時沒設定就**啟動失敗**，不會默默用公開的開發用 key |
 | `DJANGO_DEBUG` | `true` | 設成 `false` 時靜態檔由 whitenoise 提供，需要先 `collectstatic`（Docker 會自動做） |
 | `DJANGO_ALLOWED_HOSTS` | 空（DEBUG 時允許 localhost） | 以逗號分隔，例如 `localhost,127.0.0.1` |
 
@@ -380,7 +381,7 @@ curl -X POST http://127.0.0.1:8000/api/documents/ask/ \
 
 **不需要 API key、不打網路**：測試會把 LLM 換成假的實作，Chroma 改用記憶體模式，上傳檔案存到暫存資料夾，跑完不留任何檔案。
 
-目前共 153 個自動化測試，預設執行 151 個，2 個整合測試會顯示為已跳過（`OK (skipped=2)`），測試覆蓋率 99%。CI 會在 SQLite 和 PostgreSQL 各跑一次：
+目前共 158 個自動化測試，預設執行 156 個，2 個整合測試會顯示為已跳過（`OK (skipped=2)`），測試覆蓋率 99%。CI 會在 SQLite 和 PostgreSQL 各跑一次：
 
 | 模組 | 數量 | 涵蓋內容 |
 |---|---|---|
@@ -399,6 +400,7 @@ curl -X POST http://127.0.0.1:8000/api/documents/ask/ \
 | RAG 評估（`documents/test_rag_eval.py`） | 6 | 命中排名、必須來自正確文件、答案被切成兩半算沒找到、命中率與 MRR 計算、`evaluate_rag` 指令 |
 | API 文件（`config/test_api_docs.py`） | 4 | 所有公開 API 都在規格裡、提問的請求與 200 / 503 回應、JWT 認證方式、Swagger 頁面不依賴 CDN |
 | 快取與健康檢查（`config/test_cache.py`、`config/test_health.py`） | 6 | 預設記憶體快取、`DJANGO_CACHE=database`、不支援的值報錯；`/healthz` 正常回 200、資料庫壞掉回 503 且不洩漏細節、不需要登入 |
+| SECRET_KEY（`config/test_secret_key.py`） | 5 | 有設定就用、開發模式用開發用 key、正式環境沒設定或空白或用公開的開發用 key 就啟動失敗 |
 | 資料庫設定（`config/test_database.py`） | 8 | `DATABASE_URL` 沒設定時用 SQLite、解析 PostgreSQL 網址（含預設埠號、密碼特殊字元）、SQLite 絕對與相對路徑、不支援的資料庫會報錯 |
 | 操作介面（`frontend/tests.py`） | 6 | 首頁不需登入、載入 JS/CSS、API 位置、靜態檔存在、展示模式標籤顯示與隱藏 |
 | 整合測試（`documents/test_integration.py`） | 2 | 預設跳過；真的呼叫 Gemini，確認 `embed` 回傳 3072 維向量、`generate` 回傳文字且有 token 用量 |

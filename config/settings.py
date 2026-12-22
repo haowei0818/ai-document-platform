@@ -18,6 +18,7 @@ from dotenv import load_dotenv
 
 from .cache import cache_config
 from .database import database_config
+from .secret_key import secret_key
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -37,15 +38,12 @@ def env_bool(name, default):
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.0/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
-# 正式環境請在 .env 設定 DJANGO_SECRET_KEY；沒設定時使用下面這把只適合本機開發的 key
-SECRET_KEY = os.environ.get(
-    'DJANGO_SECRET_KEY',
-    'django-insecure-y)e^u%dk(o4fkhs%&)@apk9k1id&%okk#q9+f*qgeto-c7%iog',
-)
-
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = env_bool('DJANGO_DEBUG', True)
+
+# SECURITY WARNING: keep the secret key used in production secret!
+# 正式環境（DEBUG 關掉）一定要在 .env 設定 DJANGO_SECRET_KEY，沒設定就啟動失敗
+SECRET_KEY = secret_key(os.environ.get('DJANGO_SECRET_KEY'), DEBUG)
 
 # 例：DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1
 ALLOWED_HOSTS = [h.strip() for h in os.environ.get('DJANGO_ALLOWED_HOSTS', '').split(',') if h.strip()]
