@@ -145,7 +145,7 @@ class FakeStreamModels:
         self.script = list(script)
         self.calls = 0
 
-    def generate_content_stream(self, model, contents):
+    def generate_content_stream(self, model, contents, config=None):
         self.calls += 1
         plan = self.script.pop(0)
         if isinstance(plan, Exception):

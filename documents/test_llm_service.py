@@ -19,10 +19,10 @@ class FakeModels:
         self._script = list(script)   # 劇本，例如 [錯誤, 錯誤, 成功值]
         self.call_count = 0           # 記錄被呼叫幾次，給測試檢查
 
-    def embed_content(self, model, contents):
+    def embed_content(self, model, contents, config=None):
         return self._next()
 
-    def generate_content(self, model, contents):
+    def generate_content(self, model, contents, config=None):
         return self._next()
 
     def _next(self):

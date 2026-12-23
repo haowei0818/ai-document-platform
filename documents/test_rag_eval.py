@@ -55,3 +55,9 @@ class EvaluateCommandTests(SimpleTestCase):
         self.assertIn('| vector | 20 |', report)
         self.assertIn('| vector | 200 |', report)
         self.assertIn('100.0%', report)          # chunk 200 一定整段都在，問題一定找得到
+
+    def test_default_top_k_matches_the_ask_api(self):
+        from .views import TOP_K
+        out = StringIO()
+        call_command('evaluate_rag', '--chunk-sizes', '200', stdout=out, stderr=StringIO())
+        self.assertIn(f'每題取前 {TOP_K} 個段落', out.getvalue())

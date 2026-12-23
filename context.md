@@ -24,6 +24,9 @@
 | 健康檢查（healthz） | 給 Docker 確認服務活著、資料庫連得上的網址 | `GET /healthz`、`config.health.healthz` |
 | 自動重試（retry） | AI 服務暫時不能用時，背景工作隔 30、120 秒再試，最多 3 次 | `documents.tasks.MAX_ATTEMPTS`、`RETRY_DELAYS_SECONDS` |
 | 串流回答（streaming） | 回答產生一段就送一段（SSE），介面邊收邊顯示 | `POST /api/documents/ask/stream/`、`DocumentAskStreamView`、`LLMService.generate_stream` |
+| 文件依據 | 回答的第一部分：只寫文件裡有的事實，並附來源 | `documents.prompts.FACTS_HEADING` |
+| AI 補充 | 回答的第二部分：AI 的推論、比較、建議，標題寫明不是文件內容 | `documents.prompts.EXTRA_HEADING` |
+| 時間上限（timeout） | 一次 AI 呼叫最多等幾秒（含重試），超過就中斷 | `LLM_TIMEOUT_SECONDS`、`LLMTimeoutError` |
 | 檢索方式（retrieval mode） | `vector` 只看向量相似度；`hybrid` 再加關鍵字排名，用 RRF 合併 | `settings.RETRIEVAL_MODE`、`documents.hybrid.rerank` |
 
 ## 已確定事項（2026-12-19 對焦）
@@ -63,3 +66,10 @@
 
 22. `DJANGO_DEBUG=false` 時沒設定 `DJANGO_SECRET_KEY`（或設成 repo 裡公開的開發用 key）就啟動失敗（`ImproperlyConfigured`）；`DEBUG` 開著時照舊用開發用 key。docker compose 的預設值維持不變，clone 下來仍可直接啟動。
 23. `.env.example` 是 `.env` 的範本，列出所有環境變數。
+
+## 已確定事項（2026-12-23：更聰明的回答）
+
+24. 回答分成「文件依據」和「AI 補充」兩部分：文件依據只能寫文件裡有的事實並附來源；AI 補充可以推論、比較、給建議，但要標明不是文件內容。取代原本「只根據文件、不准補充」的規則。
+25. 每次交給 AI 的段落從 3 段增加到 8 段，混合檢索的候選從 12 段增加到 24 段。
+26. 一次 AI 呼叫的總時間上限預設 60 秒（`LLM_TIMEOUT_SECONDS`，含重試）；等太久回 `503`、代碼 `llm_timeout`，串流途中則送 `error` 事件。
+27. 不記得上一題（每次提問獨立）維持不變，多輪對話留到下一步再決定。

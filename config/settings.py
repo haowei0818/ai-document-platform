@@ -181,6 +181,9 @@ MEDIA_ROOT = Path(os.environ.get('MEDIA_ROOT', BASE_DIR / 'media'))
 #           'fake'  （展示模式：不需要 API key、不打網路，用固定規則產生向量與回答）
 LLM_BACKEND = os.environ.get('LLM_BACKEND', 'gemini').strip().lower()
 
+# 一次 AI 呼叫最多等幾秒（含重試）；超過就中斷並回 503。Gemini 不接受低於 10 秒的期限
+LLM_TIMEOUT_SECONDS = max(10, int(os.environ.get('LLM_TIMEOUT_SECONDS', '60')))
+
 # 檢索方式：'vector'（只用向量）或 'hybrid'（向量找候選 + 關鍵字重新排序），比較結果見 docs/rag-evaluation.md
 RETRIEVAL_MODE = os.environ.get('RETRIEVAL_MODE', 'vector').strip().lower()
 

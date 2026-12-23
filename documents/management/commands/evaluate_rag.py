@@ -18,7 +18,7 @@ from django.core.management.base import BaseCommand
 from documents.llm_service import LLMService
 from documents.hybrid import rerank
 from documents.rag_eval import Retrieved, first_hit_rank, summarize
-from documents.views import HYBRID_CANDIDATES
+from documents.views import HYBRID_CANDIDATES, TOP_K
 from documents.rag_utils import chunk_text
 
 
@@ -29,7 +29,7 @@ class Command(BaseCommand):
         parser.add_argument('--data', default=str(settings.BASE_DIR / 'evaluation'),
                             help='題庫資料夾（裡面要有 corpus/ 和 questions.json）')
         parser.add_argument('--chunk-sizes', default='200,500,800', help='要比較的切段大小，以逗號分隔')
-        parser.add_argument('--top-k', type=int, default=3, help='每題取前幾個段落（問答 API 目前用 3）')
+        parser.add_argument('--top-k', type=int, default=TOP_K, help=f'每題取前幾個段落（預設和問答 API 一樣：{TOP_K}）')
         parser.add_argument('--retrieval', default='vector',
                             help='檢索方式，以逗號分隔：vector（只用向量）、hybrid（向量 + 關鍵字重新排序）')
 

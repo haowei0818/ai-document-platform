@@ -84,12 +84,12 @@ class RetrieveUsesModeTests(SimpleTestCase):
             prompt, sources = views.retrieve('問題', 1, FakeLLM())
         return collection.n_results, sources
 
-    def test_vector_mode_queries_three(self):
+    def test_vector_mode_queries_eight(self):
         n_results, sources = self._retrieve('vector')
-        self.assertEqual(n_results, 3)
-        self.assertEqual(len(sources), 3)
+        self.assertEqual(n_results, 8)
+        self.assertEqual(len(sources), 8)
 
-    def test_hybrid_mode_queries_more_candidates_but_keeps_three(self):
+    def test_hybrid_mode_queries_more_candidates_but_keeps_eight(self):
         n_results, sources = self._retrieve('hybrid')
-        self.assertEqual(n_results, 12)
-        self.assertEqual(len(sources), 3)
+        self.assertEqual(n_results, 24)
+        self.assertEqual(len(sources), 8)

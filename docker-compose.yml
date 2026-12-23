@@ -27,6 +27,7 @@ x-app: &app
     MEDIA_ROOT: /data/media
     ASK_RATE_LIMIT: ${ASK_RATE_LIMIT:-20/min}
     MAX_UPLOAD_SIZE_MB: ${MAX_UPLOAD_SIZE_MB:-10}
+    LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-60}
   volumes:
     - media_data:/data/media      # web 收下的檔案，worker 要讀得到
 

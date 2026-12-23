@@ -11,6 +11,8 @@ import hashlib
 import math
 from types import SimpleNamespace
 
+from .prompts import EXTRA_HEADING, FACTS_HEADING
+
 DIMENSIONS = 256          # 向量長度；真的 gemini-embedding-001 是 3072
 ANSWER_MAX_CHARS = 300    # 展示模式回答最多引用多少字
 DEMO_LABEL = '【展示模式】'
@@ -46,10 +48,10 @@ def embed_text(text):
 
 
 def answer_from_prompt(prompt):
-    """從 prompt 裡把「文件內容」那一段抓出來，直接引用當作回答。
+    """從 prompt 裡把「文件內容」那一段抓出來，直接引用當作「文件依據」。
 
     問答 API 組 prompt 的格式是「…文件內容：<段落>…問題：<問題>」。
-    假 client 不會真的理解問題，所以誠實地標示是展示模式，並引用最相關的段落。
+    假 client 不會真的理解問題，所以誠實地標示是展示模式，並引用最相關的段落；「AI 補充」也不假裝會推論。
     """
     context = prompt
     if '文件內容：' in prompt:
@@ -59,25 +61,29 @@ def answer_from_prompt(prompt):
     context = context.strip()
     if not context:
         return DEMO_LABEL + '文件中沒有提到相關資訊。'
-    first_chunk = context.split('\n\n', 1)[0].strip()
+    first_chunk, source = context.split('\n\n', 1)[0].strip(), ''
+    label, _, body = first_chunk.partition('\n')
+    if label.startswith('［文件：') and label.endswith('］'):      # build_prompt 在每段前面標的文件標題
+        first_chunk, source = body, f'（來源：{label[4:-1]}）'
     if len(first_chunk) > ANSWER_MAX_CHARS:
         first_chunk = first_chunk[:ANSWER_MAX_CHARS] + '…'
-    return f'{DEMO_LABEL}以下是文件中最相關的段落（接上 Gemini 後會改由 AI 生成回答）：\n{first_chunk}'
+    return (f'{FACTS_HEADING}\n{DEMO_LABEL}以下是文件中最相關的段落：\n{first_chunk}{source}\n\n'
+            f'{EXTRA_HEADING}\n{DEMO_LABEL}這裡不會推論；接上 Gemini 後會由 AI 補充說明與建議。')
 
 
 class _FakeModels:
     """模仿 google-genai 的 client.models：只實作 LLM Service 用到的兩個方法。"""
 
-    def embed_content(self, model, contents):
+    def embed_content(self, model, contents, config=None):
         embedding = SimpleNamespace(values=embed_text(contents))
         return SimpleNamespace(embeddings=[embedding])
 
-    def generate_content(self, model, contents):
+    def generate_content(self, model, contents, config=None):
         text = answer_from_prompt(contents)
         usage = SimpleNamespace(total_token_count=len(contents) + len(text))
         return SimpleNamespace(text=text, usage_metadata=usage)
 
-    def generate_content_stream(self, model, contents):
+    def generate_content_stream(self, model, contents, config=None):
         """把回答切成每 6 個字一段，模擬真的 Gemini 一段一段回傳。"""
         text = answer_from_prompt(contents)
         for start in range(0, len(text), STREAM_PIECE_CHARS):
