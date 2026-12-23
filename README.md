@@ -30,7 +30,7 @@
 - **RAG 品質評估**：用 20 題的題庫量測檢索命中率與 MRR，比較不同切段大小（見 [docs/rag-evaluation.md](docs/rag-evaluation.md)）
 - 文件處理狀態（`pending` / `ready` / `failed`），處理失敗的文件可以一鍵重新處理
 - 刪除文件時同步清除向量資料庫裡的段落，不會殘留在問答結果中
-- 針對使用者自己上傳過的所有文件進行自然語言問答（RAG），回答分成兩部分：「文件依據」（附來源）和「AI 補充」（推論、比較、建議，標明不是文件內容）
+- 針對使用者自己上傳過的所有文件進行自然語言問答（RAG），回答分成兩部分：「文件依據」（附來源）和「AI 補充」（推論、比較、建議，標明不是文件內容），見[修改前後比較](docs/answer-quality-before-after.md)
 - AI 呼叫有時間上限（預設 60 秒，含重試），等太久會自動中斷並顯示提示
 - AI 服務暫時性錯誤自動重試；服務無法使用時回傳清楚的 503，不洩漏內部細節
 - 每次 AI 呼叫都留下結構化 log（耗時、重試次數、token 用量），log 不含 prompt 或文件內容
@@ -449,7 +449,7 @@ RUN_LLM_INTEGRATION=1 python manage.py test documents.test_integration
 ## 已知限制
 
 - AI 回答偶爾會出現「幻覺」：「文件依據」與「AI 補充」是用 prompt 要求 AI 分開寫，程式不會逐句核對，重要資訊請對照原文
-- Gemini 免費額度很小（2026-12-23 實測 `gemini-3.6-flash` 每分鐘 5 次，自動重試也算在內），短時間連續提問會收到 503
+- Gemini 免費額度很小（2026-12-23 實測 `gemini-3.6-flash` 每分鐘 5 次、每天 20 次，自動重試也算在內），超過會收到 503
 - `.pdf`/`.docx` 的解析仰賴第三方套件（`pypdf`、`python-docx`），排版複雜的檔案抽取效果可能受影響
 - 自動重試只在 `TASKS_BACKEND=database` 生效；`immediate` 模式失敗就是 `failed`，需要使用者按「重新處理」
 - 沒設定 `DJANGO_CACHE=database` 時，頻率限制的計數存在各個 process 自己的記憶體，多個 process 會各算各的（Docker 已預設共用）
