@@ -18,6 +18,7 @@ from .tasks import enqueue_processing
 from .hybrid import rerank
 from .llm_service import LLMService, LLMTimeoutError, LLMUnavailableError
 from .prompts import build_prompt
+from .answer_format import cited_sources, label_extra, label_extra_stream
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +93,7 @@ HYBRID_CANDIDATES = 24    # 混合檢索時，向量先找幾段候選
 
 
 def retrieve(question, user_id, llm):
-    """向量化問題 → 在 Chroma 裡只查這位使用者的段落 → 回傳 (prompt, sources)；查不到時回傳 (None, [])。
+    """向量化問題 → 在 Chroma 裡只查這位使用者的段落 → 回傳 (prompt, 檢索到的文件)；查不到時回傳 (None, [])。
 
     settings.RETRIEVAL_MODE='hybrid' 時，先多找一些候選段落，再用關鍵字重新排序（見 hybrid.py）。
     """
@@ -144,12 +145,12 @@ class DocumentAskView(APIView):
         try:
             llm = LLMService()
             prompt, sources = retrieve(question, request.user.id, llm)
-            answer = llm.generate(prompt) if prompt else NOT_FOUND_ANSWER
+            answer = label_extra(llm.generate(prompt)) if prompt else NOT_FOUND_ANSWER
         except LLMUnavailableError as exc:
             # 細節（含原始 Gemini 錯誤）只寫進 log；只記 user_id，不記問題內容
             logger.exception('ask failed: llm unavailable, user_id=%s', request.user.id)
             return Response(llm_error_body(exc), status=status.HTTP_503_SERVICE_UNAVAILABLE)
-        return Response({'answer': answer, 'sources': sources})
+        return Response({'answer': answer, 'sources': cited_sources(answer, sources)})
 
 
 def sse_event(name, data):
@@ -158,15 +159,15 @@ def sse_event(name, data):
 
 
 class DocumentAskStreamView(APIView):
-    """串流版的提問：先送來源，再一段一段送回答，最後送 done。"""
+    """串流版的提問：一段一段送回答，寫完才知道引用了哪些文件，所以接著送來源，最後送 done。"""
     permission_classes = [IsAuthenticated]
     throttle_classes = [AskRateThrottle]     # 和一般提問共用同一個次數限制
 
     @extend_schema(
         summary='針對自己的文件提問（串流回答，SSE）',
         description='回應是 text/event-stream，依序送出事件：'
-                    '`sources`（{"sources": [...]}）→ 多個 `delta`（{"text": "..."}）→ `done`（{}）。'
-                    '回答途中 AI 服務中斷時，最後一個事件是 `error`（{"code": "llm_unavailable" 或 "llm_timeout", "detail": "..."}）。',
+                    '多個 `delta`（{"text": "..."}）→ `sources`（{"sources": [...]}，回答引用到的文件）→ `done`（{}）。'
+                    '回答途中 AI 服務中斷時，最後一個事件是 `error`，不會有 `sources`（{"code": "llm_unavailable" 或 "llm_timeout", "detail": "..."}）。',
         request=DocumentAskSerializer,
         responses={
             (200, 'text/event-stream'): OpenApiResponse(description='SSE 事件串流'),
@@ -184,7 +185,7 @@ class DocumentAskStreamView(APIView):
             llm = LLMService()
             prompt, sources = retrieve(question, user_id, llm)
             if prompt:
-                pieces = llm.generate_stream(prompt)
+                pieces = label_extra_stream(llm.generate_stream(prompt))
                 first = next(pieces, None)     # 先拿到第一段：還沒開始回答就失敗的話，可以回 503
             else:
                 pieces, first = iter(()), NOT_FOUND_ANSWER
@@ -193,16 +194,19 @@ class DocumentAskStreamView(APIView):
             return Response(llm_error_body(exc), status=status.HTTP_503_SERVICE_UNAVAILABLE)
 
         def events():
-            yield sse_event('sources', {'sources': sources})
+            sent = []
             if first:
+                sent.append(first)
                 yield sse_event('delta', {'text': first})
             try:
                 for piece in pieces:
+                    sent.append(piece)
                     yield sse_event('delta', {'text': piece})
             except LLMUnavailableError as exc:
                 logger.exception('ask stream interrupted: llm unavailable, user_id=%s', user_id)
                 yield sse_event('error', llm_error_body(exc))
                 return
+            yield sse_event('sources', {'sources': cited_sources(''.join(sent), sources)})
             yield sse_event('done', {})
 
         response = StreamingHttpResponse(events(), content_type='text/event-stream; charset=utf-8')
