@@ -30,7 +30,8 @@
 - **RAG 品質評估**：用 20 題的題庫量測檢索命中率與 MRR，比較不同切段大小（見 [docs/rag-evaluation.md](docs/rag-evaluation.md)）
 - 文件處理狀態（`pending` / `ready` / `failed`），處理失敗的文件可以一鍵重新處理
 - 刪除文件時同步清除向量資料庫裡的段落，不會殘留在問答結果中
-- 針對使用者自己上傳過的所有文件進行自然語言問答（RAG）
+- 針對使用者自己上傳過的所有文件進行自然語言問答（RAG），回答分成兩部分：「文件依據」（附來源）和「AI 補充」（推論、比較、建議，標明不是文件內容）
+- AI 呼叫有時間上限（預設 60 秒，含重試），等太久會自動中斷並顯示提示
 - AI 服務暫時性錯誤自動重試；服務無法使用時回傳清楚的 503，不洩漏內部細節
 - 每次 AI 呼叫都留下結構化 log（耗時、重試次數、token 用量），log 不含 prompt 或文件內容
 - 每位使用者的文件與問答結果彼此隔離，互不可見
@@ -57,7 +58,7 @@
 1. **上傳**：使用者上傳文件，系統依副檔名讀取純文字內容
 2. **切段（Chunking）**：長文件切成多個重疊段落，避免語意在切點斷裂
 3. **向量化（Embedding）**：每個段落轉換成向量，連同 `user_id`／`document_id` 等中繼資料存入 Chroma
-4. **問答（Retrieval + Generation）**：使用者提問時，問題同樣向量化後，在 Chroma 中依 `user_id` 篩選並檢索最相關的段落（`hybrid` 模式會先拿 12 個候選再用關鍵字重新排名），將檢索結果連同問題組成 prompt 交給 Gemini 生成答案；串流版本一邊生成一邊送回
+4. **問答（Retrieval + Generation）**：使用者提問時，問題同樣向量化後，在 Chroma 中依 `user_id` 篩選並檢索最相關的段落（`hybrid` 模式會先拿 24 個候選再用關鍵字重新排名），將檢索結果連同問題組成 prompt 交給 Gemini 生成答案；串流版本一邊生成一邊送回
 
 ### 整體架構圖
 
@@ -89,7 +90,7 @@ sequenceDiagram
     U->>V: POST 問題（JWT）
     V->>L: embed(問題)
     V->>C: 只查自己的段落（user_id）
-    C-->>V: 前 3 個段落（hybrid：12 個候選 → 重新排名）
+    C-->>V: 前 8 個段落（hybrid：24 個候選 → 重新排名）
     V->>L: generate_stream(prompt)
     V-->>U: event: sources
     loop 每一段文字
@@ -141,12 +142,17 @@ LLM Service 會先把錯誤分類，再決定要不要重試（最多 3 次，�
 | Gemini 5xx、429 每分鐘流量限制、逾時、連線錯誤 | 暫時性，重試 |
 | 429 每日額度用完（`quotaId` 含 `PerDay`）、其他 4xx、其他網路錯誤 | 持續性，不重試 |
 
-沒有設定 `GEMINI_API_KEY` 也視為服務無法使用（不重試，log 會提示要設定 key 或改用展示模式）。重試用完或遇到持續性錯誤時，一律丟出自訂的 `LLMUnavailableError`，呼叫端看不到 SDK 的原生例外。各 API 的處理方式：
+沒有設定 `GEMINI_API_KEY` 也視為服務無法使用（不重試，log 會提示要設定 key 或改用展示模式）。
+
+每次 AI 呼叫有總時間上限 `LLM_TIMEOUT_SECONDS`（含重試與等待）。Gemini SDK 預設沒有逾時，對方卡住時會一直等下去；現在每次都會把剩餘時間交給 SDK，剩不到 10 秒就不再重試，串流回答的總時間也會檢查。
+
+重試用完、時間用完或遇到持續性錯誤時，一律丟出自訂的 `LLMUnavailableError`（等太久是它的子類別 `LLMTimeoutError`），呼叫端看不到 SDK 的原生例外。各 API 的處理方式：
 
 | 情境 | 回應 |
 |---|---|
 | 上傳 / 重新處理時 LLM 失敗 | `200` / `201`，文件 `status` 為 `failed`（文件已收件，只是處理失敗，可以之後重新處理） |
 | 問答時 LLM 失敗 | `503`：`{"code": "llm_unavailable", "detail": "AI 服務暫時無法使用，請稍後再試。"}` |
+| 問答時等太久 | `503`：`{"code": "llm_timeout", "detail": "AI 回答等太久，已自動中斷，請稍後再試一次。"}` |
 
 錯誤細節只寫進 log，log 與 API 回應都不包含 prompt、文件內容或內部錯誤訊息。
 
@@ -273,6 +279,7 @@ python manage.py runserver
 | `DATABASE_URL` | 空（用 `db.sqlite3`） | 例如 `postgres://app:密碼@localhost:5432/docqa` |
 | `MEDIA_ROOT` | `media/` | 上傳檔案的存放位置 |
 | `LLM_BACKEND` | `gemini` | `fake` 為展示模式 |
+| `LLM_TIMEOUT_SECONDS` | `60` | 一次 AI 呼叫最多等幾秒（含重試），超過就中斷；最少 10 |
 | `CHROMA_PATH` | `chroma_db/`（展示模式為 `chroma_db_demo/`） | 向量資料庫位置（本機資料夾模式） |
 | `CHROMA_HOST` / `CHROMA_PORT` | 空 / `8000` | 有設定 `CHROMA_HOST` 就連到 Chroma server（Docker 用） |
 | `TASKS_BACKEND` | `immediate` | `database` 時由 `python manage.py db_worker` 背景處理 |
@@ -381,7 +388,7 @@ curl -X POST http://127.0.0.1:8000/api/documents/ask/ \
 
 **不需要 API key、不打網路**：測試會把 LLM 換成假的實作，Chroma 改用記憶體模式，上傳檔案存到暫存資料夾，跑完不留任何檔案。
 
-目前共 158 個自動化測試，預設執行 156 個，2 個整合測試會顯示為已跳過（`OK (skipped=2)`），測試覆蓋率 99%。CI 會在 SQLite 和 PostgreSQL 各跑一次：
+目前共 174 個自動化測試，預設執行 172 個，2 個整合測試會顯示為已跳過（`OK (skipped=2)`），測試覆蓋率 99%。CI 會在 SQLite 和 PostgreSQL 各跑一次：
 
 | 模組 | 數量 | 涵蓋內容 |
 |---|---|---|
@@ -389,15 +396,17 @@ curl -X POST http://127.0.0.1:8000/api/documents/ask/ \
 | 登入次數限制（`accounts/test_login_throttle.py`） | 3 | 超過回 429、每個 IP 分開算、預設值 |
 | 文件（`documents/tests.py`） | 33 | 上傳、列表（新到舊）、刪除、問答、處理狀態、重新處理、503 錯誤處理、不支援的格式回 400、副檔名不分大小寫，以及未登入、跨使用者隔離、不殘留向量、不洩漏內部細節 |
 | LLM Service（`documents/test_llm_service.py`） | 14 | 錯誤分類與重試（暫時性錯誤重試後成功、重試用完、持續性錯誤不重試、429 每日額度、逾時與連線錯誤、沒有 API key），以及呼叫 log（欄位完整、失敗記重試次數、沒有 token 用量、不含 prompt），以及在測試環境以外 INFO log 真的會印出來 |
+| AI 時間上限（`documents/test_llm_timeout.py`） | 10 | 每種呼叫都帶逾時、重試只用剩餘時間、剩太少就不重試、拖太久的串流會中斷、用真的 SDK 連到不回應的本機伺服器確認有效、API 回 503 `llm_timeout` 且不洩漏細節 |
+| 提示詞（`documents/test_prompts.py`） | 5 | 分成「文件依據」和「AI 補充」、依據要附來源、補充可以推論與建議、每段標上文件標題、展示模式也是兩部分 |
 | 展示模式（`documents/test_demo_backend.py`） | 7 | 向量固定長度且可重現、相關文字比無關文字更接近、回答引用文件並標示展示模式、照常寫 log、設定錯誤會報錯，以及不 patch 任何東西的上傳 → 問答完整流程 |
 | 自動重試（`documents/test_task_retry.py`） | 5 | AI 暫時不能用時維持 pending 並延後再排、間隔越來越長、最後一次才變 failed、其他錯誤不重試、不能延後執行時直接 failed |
 | 背景處理（`documents/test_background.py`） | 7 | 上傳 / 重新處理只排進佇列並回 `pending`、worker 執行後變 `ready`、排隊期間文件被刪、處理途中文件被刪不留段落、查詢單一文件與跨使用者 404 |
 | API 保護（`documents/test_api_limits.py`） | 8 | 提問頻率限制（超過回 429、每位使用者分開計算、預設值）、檔案大小上限、列表分頁與每頁上限 |
 | 串流回答（`documents/test_streaming.py`） | 14 | 事件順序（sources → delta → done）、沒有文件時的回答、開始前失敗回 503、途中失敗送 error 事件且不洩漏細節、需要登入、空白問題、和 `ask/` 共用次數限制、不會串出別人的文件、`generate_stream` 的重試與錯誤轉換、展示模式也能串流 |
-| 混合檢索（`documents/test_hybrid.py`） | 11 | 關鍵字越多分數越高、少見詞權重較高、關鍵字命中的段落往前排、最多回 top-k 個、預設是 vector、hybrid 會多拿候選但只回 3 個、評估指令同時比較兩種方式 |
+| 混合檢索（`documents/test_hybrid.py`） | 11 | 關鍵字越多分數越高、少見詞權重較高、關鍵字命中的段落往前排、最多回 top-k 個、預設是 vector、vector 拿 8 個、hybrid 會多拿候選但只回 8 個、評估指令同時比較兩種方式 |
 | 檔案解析（`documents/test_extract_text.py`） | 5 | `.txt`、`.pdf`、`.docx` 讀出文字、副檔名大寫、不支援的格式報錯 |
 | Chroma 連線（`documents/test_chroma_client.py`） | 2 | 沒有 `CHROMA_HOST` 用本機資料夾、有就連 Chroma server |
-| RAG 評估（`documents/test_rag_eval.py`） | 6 | 命中排名、必須來自正確文件、答案被切成兩半算沒找到、命中率與 MRR 計算、`evaluate_rag` 指令 |
+| RAG 評估（`documents/test_rag_eval.py`） | 7 | 命中排名、必須來自正確文件、答案被切成兩半算沒找到、命中率與 MRR 計算、`evaluate_rag` 指令、預設 top-k 和問答 API 一致 |
 | API 文件（`config/test_api_docs.py`） | 4 | 所有公開 API 都在規格裡、提問的請求與 200 / 503 回應、JWT 認證方式、Swagger 頁面不依賴 CDN |
 | 快取與健康檢查（`config/test_cache.py`、`config/test_health.py`） | 6 | 預設記憶體快取、`DJANGO_CACHE=database`、不支援的值報錯；`/healthz` 正常回 200、資料庫壞掉回 503 且不洩漏細節、不需要登入 |
 | SECRET_KEY（`config/test_secret_key.py`） | 5 | 有設定就用、開發模式用開發用 key、正式環境沒設定或空白或用公開的開發用 key 就啟動失敗 |
@@ -439,7 +448,8 @@ RUN_LLM_INTEGRATION=1 python manage.py test documents.test_integration
 
 ## 已知限制
 
-- AI 回答偶爾會出現「幻覺」（回答中摻入文件未提及的內容），已透過 prompt 設計降低發生機率，但無法完全避免，這是目前 LLM 應用的普遍限制
+- AI 回答偶爾會出現「幻覺」：「文件依據」與「AI 補充」是用 prompt 要求 AI 分開寫，程式不會逐句核對，重要資訊請對照原文
+- Gemini 免費額度很小（2026-12-23 實測 `gemini-3.6-flash` 每分鐘 5 次，自動重試也算在內），短時間連續提問會收到 503
 - `.pdf`/`.docx` 的解析仰賴第三方套件（`pypdf`、`python-docx`），排版複雜的檔案抽取效果可能受影響
 - 自動重試只在 `TASKS_BACKEND=database` 生效；`immediate` 模式失敗就是 `failed`，需要使用者按「重新處理」
 - 沒設定 `DJANGO_CACHE=database` 時，頻率限制的計數存在各個 process 自己的記憶體，多個 process 會各算各的（Docker 已預設共用）

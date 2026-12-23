@@ -16,7 +16,8 @@ from rest_framework.throttling import UserRateThrottle
 from .rag_utils import get_chroma_collection, delete_document_chunks
 from .tasks import enqueue_processing
 from .hybrid import rerank
-from .llm_service import LLMService, LLMUnavailableError
+from .llm_service import LLMService, LLMTimeoutError, LLMUnavailableError
+from .prompts import build_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -79,10 +80,15 @@ class DocumentReprocessView(generics.GenericAPIView):
 
 NOT_FOUND_ANSWER = '目前找不到相關的文件內容，請確認是否已上傳相關文件。'
 LLM_UNAVAILABLE_BODY = {'code': 'llm_unavailable', 'detail': 'AI 服務暫時無法使用，請稍後再試。'}
+LLM_TIMEOUT_BODY = {'code': 'llm_timeout', 'detail': 'AI 回答等太久，已自動中斷，請稍後再試一次。'}
 
 
-TOP_K = 3                 # 交給 AI 的段落數
-HYBRID_CANDIDATES = 12    # 混合檢索時，向量先找幾段候選
+def llm_error_body(exc):
+    return LLM_TIMEOUT_BODY if isinstance(exc, LLMTimeoutError) else LLM_UNAVAILABLE_BODY
+
+
+TOP_K = 8                 # 交給 AI 的段落數
+HYBRID_CANDIDATES = 24    # 混合檢索時，向量先找幾段候選
 
 
 def retrieve(question, user_id, llm):
@@ -106,15 +112,7 @@ def retrieve(question, user_id, llm):
         retrieved_chunks = [retrieved_chunks[i] for i in order]
         metadatas = [metadatas[i] for i in order]
 
-    context = '\n\n'.join(retrieved_chunks)
-    prompt = f"""你是一個嚴謹的文件問答助理。請「只根據」以下提供的文件內容回答問題，絕對不要加入文件內容沒有提到的資訊，也不要根據你自己的知識、常識或推測做任何補充或延伸建議。
-
-如果文件內容不足以回答問題，請直接回覆「文件中沒有提到相關資訊」，不要嘗試自行推論、舉例或給出一般性建議。
-
-文件內容：
-{context}
-
-問題：{question}"""
+    prompt = build_prompt(question, [(meta['title'], text) for meta, text in zip(metadatas, retrieved_chunks)])
 
     sources = []
     seen_ids = set()
@@ -135,7 +133,7 @@ class DocumentAskView(APIView):
         responses={
             200: AskAnswerSerializer,
             429: OpenApiResponse(description='提問太頻繁，請稍後再試（回應標頭 Retry-After 為等待秒數）'),
-            503: OpenApiResponse(ErrorSerializer, description='AI 服務暫時無法使用'),
+            503: OpenApiResponse(ErrorSerializer, description='AI 服務暫時無法使用（llm_unavailable）或回答等太久（llm_timeout）'),
         },
     )
     def post(self, request):
@@ -147,10 +145,10 @@ class DocumentAskView(APIView):
             llm = LLMService()
             prompt, sources = retrieve(question, request.user.id, llm)
             answer = llm.generate(prompt) if prompt else NOT_FOUND_ANSWER
-        except LLMUnavailableError:
+        except LLMUnavailableError as exc:
             # 細節（含原始 Gemini 錯誤）只寫進 log；只記 user_id，不記問題內容
             logger.exception('ask failed: llm unavailable, user_id=%s', request.user.id)
-            return Response(LLM_UNAVAILABLE_BODY, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+            return Response(llm_error_body(exc), status=status.HTTP_503_SERVICE_UNAVAILABLE)
         return Response({'answer': answer, 'sources': sources})
 
 
@@ -168,12 +166,12 @@ class DocumentAskStreamView(APIView):
         summary='針對自己的文件提問（串流回答，SSE）',
         description='回應是 text/event-stream，依序送出事件：'
                     '`sources`（{"sources": [...]}）→ 多個 `delta`（{"text": "..."}）→ `done`（{}）。'
-                    '回答途中 AI 服務中斷時，最後一個事件是 `error`（{"code": "llm_unavailable", "detail": "..."}）。',
+                    '回答途中 AI 服務中斷時，最後一個事件是 `error`（{"code": "llm_unavailable" 或 "llm_timeout", "detail": "..."}）。',
         request=DocumentAskSerializer,
         responses={
             (200, 'text/event-stream'): OpenApiResponse(description='SSE 事件串流'),
             429: OpenApiResponse(description='提問太頻繁，請稍後再試'),
-            503: OpenApiResponse(ErrorSerializer, description='AI 服務暫時無法使用（還沒開始回答就失敗）'),
+            503: OpenApiResponse(ErrorSerializer, description='還沒開始回答就失敗：AI 服務暫時無法使用或等太久'),
         },
     )
     def post(self, request):
@@ -190,9 +188,9 @@ class DocumentAskStreamView(APIView):
                 first = next(pieces, None)     # 先拿到第一段：還沒開始回答就失敗的話，可以回 503
             else:
                 pieces, first = iter(()), NOT_FOUND_ANSWER
-        except LLMUnavailableError:
+        except LLMUnavailableError as exc:
             logger.exception('ask stream failed: llm unavailable, user_id=%s', user_id)
-            return Response(LLM_UNAVAILABLE_BODY, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+            return Response(llm_error_body(exc), status=status.HTTP_503_SERVICE_UNAVAILABLE)
 
         def events():
             yield sse_event('sources', {'sources': sources})
@@ -201,9 +199,9 @@ class DocumentAskStreamView(APIView):
             try:
                 for piece in pieces:
                     yield sse_event('delta', {'text': piece})
-            except LLMUnavailableError:
+            except LLMUnavailableError as exc:
                 logger.exception('ask stream interrupted: llm unavailable, user_id=%s', user_id)
-                yield sse_event('error', LLM_UNAVAILABLE_BODY)
+                yield sse_event('error', llm_error_body(exc))
                 return
             yield sse_event('done', {})
 
