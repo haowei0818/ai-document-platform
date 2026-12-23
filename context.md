@@ -9,7 +9,7 @@
 | 段落（chunk） | 文件切出來、存進 Chroma 的一小段文字與它的向量 | `rag_utils.chunk_text`、Chroma `documents` collection |
 | 重新處理（reprocess） | 把一份文件重新走一次「清舊段落 → 切段 → 向量化」流程 | `POST /api/documents/<id>/reprocess/`、`rag_utils.process_document` |
 | 問答（ask） | 針對自己所有 `ready` 文件的自然語言提問，回傳答案與來源 | `POST /api/documents/ask/`、`DocumentAskView` |
-| 來源（sources） | 問答時被檢索到的文件清單（`document_id`、`title`） | `DocumentAskView._answer` 回傳的 `sources` |
+| 來源（sources） | 回答裡有引用的文件清單（`document_id`、`title`）；辨認不出引用時，列出全部檢索到的文件 | `documents.answer_format.cited_sources` |
 | LLM Service | 所有 AI 呼叫（embed / generate）的唯一入口 | `documents.llm_service.LLMService` |
 | LLM 後端（LLM backend） | LLM Service 背後實際接的服務：`gemini`（預設，真的呼叫 Gemini）或 `fake`（展示模式） | `settings.LLM_BACKEND` |
 | 展示模式（demo mode） | `LLM_BACKEND=fake`：不需要 API key、不打網路，用固定規則產生向量與回答，讓人不花錢就能操作整個介面 | `documents.fake_gemini.FakeGeminiClient` |
@@ -73,3 +73,9 @@
 25. 每次交給 AI 的段落從 3 段增加到 8 段，混合檢索的候選從 12 段增加到 24 段。
 26. 一次 AI 呼叫的總時間上限預設 60 秒（`LLM_TIMEOUT_SECONDS`，含重試）；等太久回 `503`、代碼 `llm_timeout`，串流途中則送 `error` 事件。
 27. 不記得上一題（每次提問獨立）維持不變，多輪對話留到下一步再決定。
+
+## 已確定事項（2026-12-23：標題說明與來源清單）
+
+28. 「AI 補充」標題後面的說明由程式固定補上（`documents.answer_format`），不靠 AI 照抄；AI 已經寫了也不會重複。
+29. `sources` 只列回答裡寫了「（來源：標題）」的文件；一個都比對不到時，列出全部檢索到的文件，不讓來源變成空的。
+30. **API 行為變更**：`ask/stream/` 的 `sources` 事件從最前面改到文字之後、`done` 之前；欄位格式不變。

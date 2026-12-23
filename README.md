@@ -92,10 +92,10 @@ sequenceDiagram
     V->>C: 只查自己的段落（user_id）
     C-->>V: 前 8 個段落（hybrid：24 個候選 → 重新排名）
     V->>L: generate_stream(prompt)
-    V-->>U: event: sources
     loop 每一段文字
         V-->>U: event: delta
     end
+    V-->>U: event: sources（回答引用到的文件）
     V-->>U: event: done
 ```
 
@@ -200,17 +200,19 @@ INFO:documents.llm_service:llm_call operation=generate model=gemini-3.6-flash du
 串流提問的回應是 `text/event-stream`，依序送出這些事件：
 
 ```
-event: sources
-data: {"sources": [{"document_id": 9, "title": "公司資訊"}]}
-
 event: delta
 data: {"text": "公司位於台北市"}
+
+event: sources
+data: {"sources": [{"document_id": 9, "title": "公司資訊"}]}
 
 event: done
 data: {}
 ```
 
-串流開始前 AI 服務就失敗，直接回 `503`（和 `ask/` 一樣）；串流途中失敗，送出 `event: error`，介面會顯示「回答中斷」。
+串流開始前 AI 服務就失敗，直接回 `503`（和 `ask/` 一樣）；串流途中失敗，送出 `event: error`（不會再有 `sources` 和 `done`），介面會顯示「回答中斷」。
+
+`sources` 只列出回答裡寫了「（來源：標題）」的文件，要等回答寫完才知道，所以排在文字後面；回答沒有寫出能辨認的來源時，列出全部檢索到的文件。`ask/` 的 `sources` 規則相同。
 
 ## 用 Docker 啟動（一個指令）
 
@@ -388,7 +390,7 @@ curl -X POST http://127.0.0.1:8000/api/documents/ask/ \
 
 **不需要 API key、不打網路**：測試會把 LLM 換成假的實作，Chroma 改用記憶體模式，上傳檔案存到暫存資料夾，跑完不留任何檔案。
 
-目前共 174 個自動化測試，預設執行 172 個，2 個整合測試會顯示為已跳過（`OK (skipped=2)`），測試覆蓋率 99%。CI 會在 SQLite 和 PostgreSQL 各跑一次：
+目前共 190 個自動化測試，預設執行 188 個，2 個整合測試會顯示為已跳過（`OK (skipped=2)`），測試覆蓋率 99%。CI 會在 SQLite 和 PostgreSQL 各跑一次：
 
 | 模組 | 數量 | 涵蓋內容 |
 |---|---|---|
@@ -402,7 +404,8 @@ curl -X POST http://127.0.0.1:8000/api/documents/ask/ \
 | 自動重試（`documents/test_task_retry.py`） | 5 | AI 暫時不能用時維持 pending 並延後再排、間隔越來越長、最後一次才變 failed、其他錯誤不重試、不能延後執行時直接 failed |
 | 背景處理（`documents/test_background.py`） | 7 | 上傳 / 重新處理只排進佇列並回 `pending`、worker 執行後變 `ready`、排隊期間文件被刪、處理途中文件被刪不留段落、查詢單一文件與跨使用者 404 |
 | API 保護（`documents/test_api_limits.py`） | 8 | 提問頻率限制（超過回 429、每位使用者分開計算、預設值）、檔案大小上限、列表分頁與每頁上限 |
-| 串流回答（`documents/test_streaming.py`） | 14 | 事件順序（sources → delta → done）、沒有文件時的回答、開始前失敗回 503、途中失敗送 error 事件且不洩漏細節、需要登入、空白問題、和 `ask/` 共用次數限制、不會串出別人的文件、`generate_stream` 的重試與錯誤轉換、展示模式也能串流 |
+| 回答整理（`documents/test_answer_format.py`） | 16 | 「AI 補充」的說明由程式補上且不重複、串流怎麼切結果都一樣、來源只列有引用的文件、比對不到時全部列出、兩個提問 API 都套用 |
+| 串流回答（`documents/test_streaming.py`） | 14 | 事件順序（delta → sources → done）、沒有文件時的回答、開始前失敗回 503、途中失敗送 error 事件且不洩漏細節、需要登入、空白問題、和 `ask/` 共用次數限制、不會串出別人的文件、`generate_stream` 的重試與錯誤轉換、展示模式也能串流 |
 | 混合檢索（`documents/test_hybrid.py`） | 11 | 關鍵字越多分數越高、少見詞權重較高、關鍵字命中的段落往前排、最多回 top-k 個、預設是 vector、vector 拿 8 個、hybrid 會多拿候選但只回 8 個、評估指令同時比較兩種方式 |
 | 檔案解析（`documents/test_extract_text.py`） | 5 | `.txt`、`.pdf`、`.docx` 讀出文字、副檔名大寫、不支援的格式報錯 |
 | Chroma 連線（`documents/test_chroma_client.py`） | 2 | 沒有 `CHROMA_HOST` 用本機資料夾、有就連 Chroma server |
@@ -448,7 +451,7 @@ RUN_LLM_INTEGRATION=1 python manage.py test documents.test_integration
 
 ## 已知限制
 
-- AI 回答偶爾會出現「幻覺」：「文件依據」與「AI 補充」是用 prompt 要求 AI 分開寫，程式不會逐句核對，重要資訊請對照原文
+- AI 回答偶爾會出現「幻覺」：「文件依據」與「AI 補充」是用 prompt 要求 AI 分開寫，程式只固定標題的說明、整理來源清單，不會逐句核對，重要資訊請對照原文
 - Gemini 免費額度很小（2026-12-23 實測 `gemini-3.6-flash` 每分鐘 5 次、每天 20 次，自動重試也算在內），超過會收到 503
 - `.pdf`/`.docx` 的解析仰賴第三方套件（`pypdf`、`python-docx`），排版複雜的檔案抽取效果可能受影響
 - 自動重試只在 `TASKS_BACKEND=database` 生效；`immediate` 模式失敗就是 `failed`，需要使用者按「重新處理」

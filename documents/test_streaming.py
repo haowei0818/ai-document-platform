@@ -67,7 +67,7 @@ class AskStreamApiTests(BackgroundTestBase):
     def _events(self, response):
         return parse_sse(b''.join(response.streaming_content).decode())
 
-    def test_streams_sources_then_text_then_done(self):
+    def test_streams_text_then_sources_then_done(self):
         self._use(StreamingLLM)
         doc_id = self._upload().data['id']
         response = self._ask_stream()
@@ -76,16 +76,15 @@ class AskStreamApiTests(BackgroundTestBase):
         self.assertEqual(response['Content-Type'], 'text/event-stream; charset=utf-8')
         self.assertEqual(response['Cache-Control'], 'no-cache')
         events = self._events(response)
-        self.assertEqual(events[0], ('sources', {'sources': [{'document_id': doc_id, 'title': '背景文件'}]}))
         self.assertEqual(''.join(data['text'] for name, data in events if name == 'delta'), '這是串流的回答')
+        self.assertEqual(events[-2], ('sources', {'sources': [{'document_id': doc_id, 'title': '背景文件'}]}))
         self.assertEqual(events[-1], ('done', {}))
 
     def test_no_documents_streams_not_found_message(self):
         self._use(StreamingLLM)
         events = self._events(self._ask_stream())
-        self.assertEqual(events[0], ('sources', {'sources': []}))
-        self.assertIn('找不到', events[1][1]['text'])
-        self.assertEqual(events[-1], ('done', {}))
+        self.assertIn('找不到', events[0][1]['text'])
+        self.assertEqual(events[-2:], [('sources', {'sources': []}), ('done', {})])
 
     def test_failure_before_streaming_returns_503(self):
         self._use(FakeLLMService)
@@ -111,7 +110,7 @@ class AskStreamApiTests(BackgroundTestBase):
             response = self._ask_stream()
             body = b''.join(response.streaming_content).decode()
         events = parse_sse(body)
-        self.assertEqual(events[1], ('delta', {'text': '前半段'}))
+        self.assertEqual(events[0], ('delta', {'text': '前半段'}))
         self.assertEqual(events[-1][0], 'error')
         self.assertEqual(events[-1][1]['code'], 'llm_unavailable')
         self.assertNotIn('AIzaFAKEKEY123', body)
@@ -135,7 +134,7 @@ class AskStreamApiTests(BackgroundTestBase):
         self._upload()
         other = User.objects.create_user(username='stream_other', password='testpass123')
         self.client.force_authenticate(user=other)
-        self.assertEqual(self._events(self._ask_stream())[0], ('sources', {'sources': []}))
+        self.assertEqual(self._events(self._ask_stream())[-2], ('sources', {'sources': []}))
 
 
 class FakeStreamModels:
